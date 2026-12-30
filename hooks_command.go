@@ -8,6 +8,7 @@ import (
 	"os/exec"
 	"path/filepath"
 	"runtime"
+	"strconv"
 	"strings"
 )
 
@@ -15,9 +16,10 @@ const hooksHelp = `Usage: notily hooks <action>
 
 Set up commands that run automatically when messages arrive.
 
-  edit    Open hooks.json in your editor, with a template on first use
-  open    Open the hooks directory in the desktop file manager
-  path    Print the full path to hooks.json`
+  edit                    Open hooks.json in your editor, with a template on first use
+  open                    Open the hooks directory in the desktop file manager
+  path                    Print the full path to hooks.json
+  set-concurrency COUNT   Set simultaneous Hook commands (1–32)`
 
 const hooksTemplate = `{
   // Supported events
@@ -82,8 +84,22 @@ func runHooks(ctx context.Context, profilePath string, args []string) error {
 	if len(args) == 0 {
 		return commandHelp("hooks")
 	}
+	if args[0] == "set-concurrency" {
+		if len(args) != 2 {
+			return errors.New("use notily hooks set-concurrency COUNT (1–32)")
+		}
+		count, err := strconv.Atoi(args[1])
+		if err != nil || count < 1 || count > maxHookConcurrency {
+			return fmt.Errorf("concurrency must be an integer from 1 to %d", maxHookConcurrency)
+		}
+		if err := setHookConcurrency(hookConfigPath(profilePath), count); err != nil {
+			return err
+		}
+		fmt.Printf("Hook concurrency: %d\n", count)
+		return nil
+	}
 	if len(args) != 1 {
-		return errors.New("use notily hooks <edit|open|path>")
+		return errors.New("use notily help hooks")
 	}
 	path, err := filepath.Abs(hookConfigPath(profilePath))
 	if err != nil {
@@ -97,7 +113,7 @@ func runHooks(ctx context.Context, profilePath string, args []string) error {
 	case "open":
 		return openHooksDirectory(ctx, filepath.Dir(path))
 	default:
-		return errors.New("use notily hooks <edit|open|path>")
+		return errors.New("use notily help hooks")
 	}
 	return nil
 }

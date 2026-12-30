@@ -12,11 +12,11 @@ import (
 var commandActions = map[string][]string{
 	"login": nil, "status": nil, "logout": nil,
 	"autostart": {"enable"},
-	"send": nil, "help": nil,
+	"send":      nil, "help": nil, "doctor": nil,
 	"endpoints": {"list"}, "topics": {"list", "subscribe", "unsubscribe"},
 	"messages": {"list", "show", "follow", "download", "retry", "clear"}, "logs": {"show", "clear"},
 	"defaults": {"set"},
-	"name":     {"show", "edit", "set"}, "hooks": {"edit", "open", "path"},
+	"name":     {"show", "edit", "set"}, "hooks": {"edit", "open", "path", "set-concurrency"},
 }
 
 func validateCommand(args []string) error {

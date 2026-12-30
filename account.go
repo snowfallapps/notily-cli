@@ -83,6 +83,9 @@ func run(ctx context.Context, args []string) error {
 		path = filepath.Join(dir, "notily", "endpoint.json")
 	}
 
+	if args[0] == "doctor" {
+		return runDoctor(ctx, path, args[1:])
+	}
 	if args[0] == "hooks" {
 		return runHooks(ctx, path, args[1:])
 	}

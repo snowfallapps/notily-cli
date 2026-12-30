@@ -1,0 +1,44 @@
+name: Bug report
+description: Report a reproducible problem with Notily CLI
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please do not include tokens, private keys, email addresses, message content, command arguments, or other sensitive data.
+        Report suspected security vulnerabilities [privately](https://github.com/snowfallapps/notily-cli/security/advisories/new), not in a public issue.
+  - type: input
+    id: version
+    attributes:
+      label: CLI version
+      description: Run notily --version
+      placeholder: 1.0.0
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      description: Provide the smallest example that reproduces the problem, with secrets removed.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected behavior
+    validations:
+      required: true
+  - type: textarea
+    id: actual
+    attributes:
+      label: Actual behavior
+      description: Describe what happened, including any sanitized error messages.
+    validations:
+      required: true
+  - type: textarea
+    id: diagnostics
+    attributes:
+      label: Diagnostics
+      description: Run notily doctor, review the local summary and paste it here if possible.
+      render: text
+    validations:
+      required: false

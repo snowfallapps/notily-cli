@@ -26,14 +26,15 @@ var actionHelp = map[string]string{
 	"messages clear":    "messages clear --yes\nClear sent and received messages and local copies of attachments from this device. --yes confirms the deletion.",
 	"logs show": "logs show" + pageOptions +
 		"\nList shared activity from the last seven days. Entries omit message content." + pageHelp,
-	"logs clear":   "logs clear --yes\nClear shared activity for everyone. --yes confirms the deletion.",
-	"defaults set": "defaults set --to RECIPIENTS | --topic TOPIC\nSave where messages go when no recipient is specified. Use endpoint names or IDs, or a topic name or ID.",
-	"name show":    "name show\nPrint this device's display name.",
-	"name edit":    "name edit\nEnter a new display name in the terminal. Press Enter on an empty line to keep the current name.",
-	"name set":     "name set NAME\nSet this device's display name. Quote names that contain spaces.",
-	"hooks edit":   "hooks edit\nOpen hooks.json in your editor. A template is created on first use.",
-	"hooks open":   "hooks open\nOpen the hooks directory in the desktop file manager.",
-	"hooks path":   "hooks path\nPrint the full path to hooks.json.",
+	"logs clear":            "logs clear --yes\nClear shared activity for everyone. --yes confirms the deletion.",
+	"defaults set":          "defaults set --to RECIPIENTS | --topic TOPIC\nSave where messages go when no recipient is specified. Use endpoint names or IDs, or a topic name or ID.",
+	"name show":             "name show\nPrint this device's display name.",
+	"name edit":             "name edit\nEnter a new display name in the terminal. Press Enter on an empty line to keep the current name.",
+	"name set":              "name set NAME\nSet this device's display name. Quote names that contain spaces.",
+	"hooks edit":            "hooks edit\nOpen hooks.json in your editor. A template is created on first use.",
+	"hooks open":            "hooks open\nOpen the hooks directory in the desktop file manager.",
+	"hooks path":            "hooks path\nPrint the full path to hooks.json.",
+	"hooks set-concurrency": "hooks set-concurrency COUNT\nSet simultaneous Hook commands (1–32) in hooks.json. Default: 3.",
 }
 
 func printHelp() {
@@ -69,6 +70,7 @@ Settings
   hooks        Set up commands to run when messages arrive
 
 Help
+  doctor           Print local, sanitized diagnostics for a bug report
   notily help [command [action]]
   notily <command> help
   notily <command> [action] --help`)
@@ -100,6 +102,8 @@ func commandHelp(command string) error {
 		fmt.Println(topicHelp)
 	case "defaults":
 		fmt.Println(defaultsHelp)
+	case "doctor":
+		fmt.Println("Usage: notily doctor\nPrint a sanitized local diagnostic summary. Does not contact the server or upload data.")
 	case "status":
 		fmt.Println("Usage: notily status\nShow the endpoint ID, server address, and messaging status.")
 	case "messages":
