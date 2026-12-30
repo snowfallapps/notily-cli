@@ -11,17 +11,24 @@ import (
 	"os/exec"
 	"path/filepath"
 	"regexp"
-	"strconv"
 	"strings"
+	"sync"
 	"time"
 )
 
 var hookComments = regexp.MustCompile(`"(?:[^"\\]|\\.)*"|//[^\r\n]*`)
 
+const (
+	defaultHookConcurrency = 3
+	maxHookConcurrency     = 32
+	hookQueueCapacity      = 32
+)
+
 type messageHookConfig struct {
 	Command        []string `json:"command"`
 	AllowedFrom    []string `json:"allowed_from"`
 	TimeoutSeconds int      `json:"timeout_seconds"`
+	Concurrency    int      `json:"concurrency,omitempty"`
 }
 
 type hookSettings struct {
@@ -30,13 +37,9 @@ type hookSettings struct {
 }
 
 type messageHook struct {
-	settings     *hookSettings
-	configPath   string
-	configError  string
-	source       *os.File
-	cursor       string
-	offset       int64
-	checkpointed bool
+	settings    *hookSettings
+	configPath  string
+	configError string
 }
 
 type hookResult struct {
@@ -113,103 +116,215 @@ func loadHookSettings(path string) (*hookSettings, error) {
 		return nil, errors.New("hooks.json: timeout_seconds must be between 1 and 3600")
 	}
 
+	if config.Concurrency == 0 {
+		config.Concurrency = defaultHookConcurrency
+	}
+	if config.Concurrency < 1 || config.Concurrency > maxHookConcurrency {
+		return nil, fmt.Errorf("hooks.json: concurrency must be between 1 and %d", maxHookConcurrency)
+	}
+
 	return &hookSettings{config: config, allowed: allowed}, nil
 }
 
-func openMessageHook(profilePath, endpointID string) (*messageHook, error) {
-	source, err := os.Open(inboxPath(profilePath, endpointID))
+// A hook is driven only by acknowledged live events from this connection.
+// No history reader or persistent cursor can re-run a deployment after restart.
+type liveHookEvent struct {
+	event        receivedEvent
+	generation   string
+	disconnected <-chan struct{}
+	releaseSlot  func()
+}
+
+// Count a selected-but-not-started event against the queue as well. The
+// concurrency setting can be lowered while commands are running.
+type liveHookQueue struct {
+	events     chan liveHookEvent
+	waiting    chan struct{}
+	generation string // used only by the receiving goroutine
+}
+
+func newLiveHookQueue() *liveHookQueue {
+	return &liveHookQueue{events: make(chan liveHookEvent, hookQueueCapacity), waiting: make(chan struct{}, hookQueueCapacity)}
+}
+
+func (q *liveHookQueue) offer(item liveHookEvent) bool {
+	if q.generation != item.generation {
+		q.discardWaiting()
+		q.generation = item.generation
+	}
+	select {
+	case q.waiting <- struct{}{}:
+	default:
+		return false
+	}
+	item.releaseSlot = func() { <-q.waiting }
+	q.events <- item
+	return true
+}
+
+// Called only by the receiving goroutine, before the next connection or
+// generation can enqueue anything. Old waiting events must not fill the new queue.
+func (q *liveHookQueue) discardWaiting() {
+	for {
+		select {
+		case item, ok := <-q.events:
+			if !ok {
+				return
+			}
+			item.release()
+		default:
+			return
+		}
+	}
+}
+
+func (item liveHookEvent) release() {
+	if item.releaseSlot != nil {
+		item.releaseSlot()
+	}
+}
+
+// Only the dispatcher reads or replaces hook.settings. Each running command gets
+// an immutable settings snapshot, so configuration edits cannot race with it.
+func (hook *messageHook) run(ctx context.Context, inbox *os.File, events <-chan liveHookEvent) error {
+	ctx, cancel := context.WithCancel(ctx)
+	var workers sync.WaitGroup
+	defer func() { cancel(); workers.Wait() }()
+	completed := make(chan error, maxHookConcurrency)
+	active := 0
+	limit := defaultHookConcurrency
+	var pending *liveHookEvent
+	for {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if pending != nil && active < limit {
+			item := *pending
+			settings, err := hook.prepare(inbox, item)
+			if err != nil {
+				return err
+			}
+			if hook.settings == nil {
+				limit = defaultHookConcurrency
+			} else {
+				limit = hook.settings.config.Concurrency
+			}
+			if settings == nil {
+				item.release()
+				pending = nil
+				continue
+			}
+			if active < limit {
+				item.release()
+				pending = nil
+				active++
+				workers.Add(1)
+				go func() {
+					defer workers.Done()
+					completed <- runLiveHook(ctx, inbox, item, settings)
+				}()
+				continue
+			}
+		}
+		if events == nil && pending == nil && active == 0 {
+			return nil
+		}
+		var disconnected <-chan struct{}
+		if pending != nil {
+			disconnected = pending.disconnected
+		}
+		var ready <-chan liveHookEvent
+		if pending == nil && active < limit {
+			ready = events
+		}
+		select {
+		case <-ctx.Done():
+			return nil
+		case <-disconnected:
+			pending.release()
+			pending = nil
+		case err := <-completed:
+			active--
+			if err != nil && ctx.Err() == nil {
+				return err
+			}
+		case item, ok := <-ready:
+			if !ok {
+				events = nil
+				continue
+			}
+			pending = &item
+		}
+	}
+}
+
+func (hook *messageHook) prepare(inbox *os.File, item liveHookEvent) (*hookSettings, error) {
+	unlock, err := lockInbox(inbox.Name())
 	if err != nil {
 		return nil, err
 	}
-	cursor := filepath.Join(filepath.Dir(profilePath), "hook-"+endpointID+".offset")
-	offset, checkpointed, err := hookOffset(source, cursor)
-	if err != nil {
-		source.Close()
+	defer unlock()
+	select {
+	case <-item.disconnected:
+		return nil, nil
+	default:
+	}
+	generation, err := inboxGeneration(inbox.Name())
+	if err != nil || generation != item.generation {
 		return nil, err
 	}
-	return &messageHook{
-		configPath: hookConfigPath(profilePath), source: source, cursor: cursor, offset: offset, checkpointed: checkpointed,
-	}, nil
+	if err := hook.reload(inbox); err != nil {
+		return nil, err
+	}
+	return hook.settings, nil
 }
 
-func hookOffset(source *os.File, cursor string) (int64, bool, error) {
-	info, err := source.Stat()
-	if err != nil {
-		return 0, false, err
-	}
-	offset := info.Size()
-	data, err := os.ReadFile(cursor)
-	checkpointed := err == nil
-	switch {
-	case checkpointed:
-		offset, err = strconv.ParseInt(strings.TrimSpace(string(data)), 10, 64)
-		if err != nil || offset < 0 || offset > info.Size() {
-			return 0, false, errors.New("hook checkpoint does not match the local inbox")
-		}
-	case !errors.Is(err, os.ErrNotExist):
-		return 0, false, err
-	}
-	offset, err = source.Seek(offset, io.SeekStart)
-	return offset, checkpointed, err
-}
-
-func saveHookOffset(path string, offset int64) error {
-	file, err := os.CreateTemp(filepath.Dir(path), ".hook-offset-*")
-	if err != nil {
-		return err
-	}
-	defer os.Remove(file.Name())
-	if _, err := fmt.Fprintln(file, offset); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Sync(); err != nil {
-		file.Close()
-		return err
-	}
-	if err := file.Close(); err != nil {
-		return err
-	}
-	return os.Rename(file.Name(), path)
-}
-
-func (hook *messageHook) run(ctx context.Context, inbox *os.File) error {
-	return followEvents(ctx, hook.source, func(line []byte) error {
-		if err := ctx.Err(); err != nil {
-			return err
-		}
-		var event receivedEvent
-		if err := json.Unmarshal(line, &event); err != nil {
-			return fmt.Errorf("read hook event: %w", err)
-		}
-		if event.Type == "message.received" {
-			if err := hook.reload(inbox); err != nil {
-				return err
-			}
-			if err := hook.handleMessage(ctx, inbox, event, line); err != nil {
-				return err
-			}
-		}
-		next := hook.offset + int64(len(line))
-		if hook.checkpointed {
-			if err := saveHookOffset(hook.cursor, next); err != nil {
-				return fmt.Errorf("save hook checkpoint: %w", err)
-			}
-		}
-		hook.offset = next
+func runLiveHook(ctx context.Context, inbox *os.File, item liveHookEvent, settings *hookSettings) error {
+	if ctx.Err() != nil {
 		return nil
-	})
+	}
+	// Check again immediately before launching: the inbox or connection can
+	// change after the dispatcher admits this work.
+	unlock, err := lockInbox(inbox.Name())
+	if err != nil {
+		return err
+	}
+	generation, err := inboxGeneration(inbox.Name())
+	unlock()
+	if err != nil || generation != item.generation || ctx.Err() != nil {
+		return err
+	}
+	select {
+	case <-item.disconnected:
+		return nil
+	default:
+	}
+	if item.event.CreatedAt != nil && time.Since(*item.event.CreatedAt) >= 24*time.Hour {
+		return recordLiveHookResult(inbox, item.generation, hookResult{Type: "hook.failed", ID: item.event.ID, From: item.event.From, Error: "message expired", HandledAt: time.Now().UTC()})
+	}
+	result, err := settings.handleMessage(ctx, item.event)
+	if err != nil || result == nil {
+		return err
+	}
+	return recordLiveHookResult(inbox, item.generation, *result)
+}
+
+func recordLiveHookResult(inbox *os.File, expected string, outcome hookResult) error {
+	unlock, err := lockInbox(inbox.Name())
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	generation, err := inboxGeneration(inbox.Name())
+	if err != nil || generation != expected {
+		return err
+	}
+	return recordHookResult(inbox, outcome)
 }
 
 func (hook *messageHook) reload(inbox *os.File) error {
 	settings, err := loadHookSettings(hook.configPath)
 	if err == nil {
-		if settings != nil && !hook.checkpointed {
-			if err := saveHookOffset(hook.cursor, hook.offset); err != nil {
-				return fmt.Errorf("save hook checkpoint: %w", err)
-			}
-			hook.checkpointed = true
-		}
 		hook.settings = settings
 		hook.configError = ""
 		return nil
@@ -223,22 +338,23 @@ func (hook *messageHook) reload(inbox *os.File) error {
 	})
 }
 
-func (hook *messageHook) handleMessage(ctx context.Context, inbox *os.File, event receivedEvent, line []byte) error {
-	if hook.settings == nil {
-		return nil
+func (settings *hookSettings) handleMessage(ctx context.Context, event receivedEvent) (*hookResult, error) {
+	if _, allowed := settings.allowed[event.From]; !allowed {
+		return nil, nil
 	}
-	if _, allowed := hook.settings.allowed[event.From]; !allowed {
-		return nil
+	line, err := json.Marshal(event)
+	if err != nil {
+		return nil, err
 	}
 	result := hookResult{Type: "hook.succeeded", ID: event.ID, From: event.From}
-	if err := hook.settings.execute(ctx, event, line); err != nil {
+	if err := settings.execute(ctx, event, append(line, '\n')); err != nil {
 		if ctx.Err() != nil {
-			return ctx.Err()
+			return nil, ctx.Err()
 		}
 		result.Type, result.Error = "hook.failed", err.Error()
 	}
 	result.HandledAt = time.Now().UTC()
-	return recordHookResult(inbox, result)
+	return &result, nil
 }
 
 func (settings *hookSettings) execute(ctx context.Context, event receivedEvent, line []byte) error {

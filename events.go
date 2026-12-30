@@ -3,12 +3,14 @@ package main
 import (
 	"bufio"
 	"context"
+	"crypto/rand"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"os"
 	"path/filepath"
+	"strings"
 	"time"
 )
 
@@ -81,15 +83,26 @@ func printStatus(ctx context.Context, path string, client profile) error {
 }
 
 func followIncomingMessages(ctx context.Context, path string) error {
+	unlock, err := lockInbox(path)
+	if err != nil {
+		return err
+	}
+	generation, err := inboxGeneration(path)
+	if err != nil {
+		unlock()
+		return err
+	}
 	file, err := os.Open(path)
-	ticker := time.NewTicker(200 * time.Millisecond)
-	defer ticker.Stop()
 	if err == nil {
 		if _, err := file.Seek(0, io.SeekEnd); err != nil {
+			unlock()
 			file.Close()
 			return err
 		}
 	}
+	unlock()
+	ticker := time.NewTicker(200 * time.Millisecond)
+	defer ticker.Stop()
 	for errors.Is(err, os.ErrNotExist) {
 		select {
 		case <-ctx.Done():
@@ -104,7 +117,7 @@ func followIncomingMessages(ctx context.Context, path string) error {
 	ticker.Stop()
 	defer file.Close()
 
-	return followEvents(ctx, file, func(line []byte) error {
+	return followEvents(ctx, file, generation, func(line []byte) error {
 		var event struct {
 			Type string `json:"type"`
 		}
@@ -116,12 +129,76 @@ func followIncomingMessages(ctx context.Context, path string) error {
 	})
 }
 
-func followEvents(ctx context.Context, file *os.File, handle func([]byte) error) error {
+// Publish the next generation only after truncation. If clear is interrupted,
+// the next lock holder completes it before any new message can be appended.
+func clearInbox(path string) error {
+	if err := saveJSON(path+".clearing", rand.Text()); err != nil {
+		return err
+	}
+	return finishInboxClear(path)
+}
+
+func finishInboxClear(path string) error {
+	pending := path + ".clearing"
+	if _, err := os.Stat(pending); errors.Is(err, os.ErrNotExist) {
+		return nil
+	} else if err != nil {
+		return err
+	}
+	// Derive the sent directory from the locked inbox, never from marker data.
+	id := strings.TrimSuffix(strings.TrimPrefix(filepath.Base(path), "inbox-"), ".jsonl")
+	if id == "" || inboxPath(path, id) != path {
+		return errors.New("invalid local inbox path")
+	}
+	if err := os.RemoveAll(path + ".attachments"); err != nil {
+		return fmt.Errorf("clear received attachments: %w", err)
+	}
+	if err := os.RemoveAll(sentDirectory(defaultsPath(path, id))); err != nil {
+		return fmt.Errorf("clear sent history: %w", err)
+	}
+	// Keep the inode open for the background receiver and followers.
+	if err := os.Truncate(path, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.Rename(pending, path+".generation")
+}
+
+// Take the generation after any interrupted clear has been recovered.
+func currentInboxGeneration(path string) (string, error) {
+	unlock, err := lockInbox(path)
+	if err != nil {
+		return "", err
+	}
+	defer unlock()
+	return inboxGeneration(path)
+}
+
+func inboxGeneration(path string) (string, error) {
+	data, err := os.ReadFile(path + ".generation")
+	if errors.Is(err, os.ErrNotExist) {
+		return "", nil
+	}
+	return string(data), err
+}
+
+func followEvents(ctx context.Context, file *os.File, generation string, handle func([]byte) error) error {
 	reader := bufio.NewReader(file)
 	ticker := time.NewTicker(200 * time.Millisecond)
 	defer ticker.Stop()
 	var line []byte
 	for {
+		current, err := inboxGeneration(file.Name())
+		if err != nil {
+			return err
+		}
+		if current != generation {
+			if _, err := file.Seek(0, io.SeekStart); err != nil {
+				return err
+			}
+			generation = current
+			reader.Reset(file)
+			line = line[:0]
+		}
 		part, err := reader.ReadBytes('\n')
 		line = append(line, part...)
 		if err == nil {

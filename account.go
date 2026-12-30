@@ -300,6 +300,11 @@ func doRequestBody(ctx context.Context, client profile, method, path string, bod
 	if key != "" {
 		req.Header.Set("Idempotency-Key", key)
 	}
+	// Go can replay a POST with an Idempotency-Key on a reused connection.
+	// Only the sender decides whether to submit another message attempt.
+	if method == http.MethodPost && strings.HasPrefix(path, "/api/v1/messages") {
+		req.GetBody = nil
+	}
 	httpClient := &http.Client{Timeout: timeout, CheckRedirect: func(*http.Request, []*http.Request) error {
 		return http.ErrUseLastResponse
 	}}

@@ -63,6 +63,40 @@ func saveSentMessage(settingsPath string, message sentMessage) error {
 	return saveJSON(filepath.Join(sentDirectory(settingsPath), message.ID+".json"), message)
 }
 
+// Save the message and attachment together with respect to messages clear.
+func recordSentMessage(inbox, generation, settingsPath string, message sentMessage, file *messageFile) error {
+	unlock, err := lockInbox(inbox)
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	current, err := inboxGeneration(inbox)
+	if err != nil || current != generation {
+		return err
+	}
+	if !dispatchID.MatchString(message.ID) {
+		return errors.New("invalid message ID")
+	}
+	// An idempotent replay returns the original response, which can be older
+	// than a receipt or manual retry already saved for the same dispatch.
+	dir := sentDirectory(settingsPath)
+	if _, err := os.Stat(filepath.Join(dir, message.ID+".json")); errors.Is(err, os.ErrNotExist) {
+		if err := saveSentMessage(settingsPath, message); err != nil {
+			return err
+		}
+	} else if err != nil {
+		return err
+	}
+	if file != nil && message.Attachment != nil {
+		name := message.ID + ".attachment"
+		if _, err := os.Stat(filepath.Join(dir, name)); errors.Is(err, os.ErrNotExist) {
+			return saveMessageFile(dir, name, file.Data)
+		}
+		return err
+	}
+	return nil
+}
+
 func deliveryLabel(item localDelivery, createdAt time.Time) string {
 	switch {
 	case item.Status == "delivered", item.Status == "accepted" && item.Kind == "email":
@@ -92,13 +126,17 @@ type historyRow struct {
 func deliverySummary(deliveries []localDelivery, at time.Time) string {
 	counts := make(map[string]int)
 	for _, delivery := range deliveries {
-		counts[deliveryLabel(delivery, at)]++
+		state := deliveryLabel(delivery, at)
+		if state == "Sending" || state == "Awaiting recipient" {
+			state = "Pending"
+		}
+		counts[state]++
 	}
 	if len(deliveries) > 0 && counts["Failed"] == len(deliveries) {
 		return fmt.Sprintf("0/%d Delivered · %d Failed", len(deliveries), counts["Failed"])
 	}
 	var labels []string
-	for _, state := range []string{"Delivered", "Failed", "Sending", "Awaiting recipient"} {
+	for _, state := range []string{"Delivered", "Failed", "Pending"} {
 		count := counts[state]
 		if count == 0 {
 			continue
@@ -112,7 +150,7 @@ func deliverySummary(deliveries []localDelivery, at time.Time) string {
 		}
 	}
 	if len(labels) == 0 {
-		return "Sending"
+		return "Pending"
 	}
 	return strings.Join(labels, " · ")
 }
@@ -214,18 +252,54 @@ func refreshSentReceipts(ctx context.Context, client profile, settingsPath strin
 	if err != nil {
 		return nil
 	}
-	for i, current := range item.To {
-		for _, next := range result.To {
-			if current.ID != next.ID {
-				continue
-			}
-			if len(next.Attempts) >= len(current.Attempts) {
-				item.To[i] = next
-			}
-			break
+	return mergeSentReceipts(settingsPath, client.ID, item, result.To)
+}
+
+// Fetch outside the lock. A concurrent retry or clear may have changed the file.
+func mergeSentReceipts(settingsPath, endpointID string, item *sentMessage, updates []localDelivery) error {
+	if !dispatchID.MatchString(item.ID) {
+		return errors.New("invalid message ID")
+	}
+	unlock, err := lockInbox(inboxPath(settingsPath, endpointID))
+	if err != nil {
+		return err
+	}
+	defer unlock()
+	data, err := os.ReadFile(filepath.Join(sentDirectory(settingsPath), item.ID+".json"))
+	if errors.Is(err, os.ErrNotExist) {
+		return nil
+	}
+	if err != nil {
+		return err
+	}
+	var latest sentMessage
+	if err := json.Unmarshal(data, &latest); err != nil {
+		return err
+	}
+	byID := make(map[string]localDelivery, len(updates))
+	for _, update := range updates {
+		byID[update.ID] = update
+	}
+	changed := false
+	for i, current := range latest.To {
+		next, ok := byID[current.ID]
+		if !ok {
+			continue
+		}
+		// Only a new attempt can supersede a terminal outcome.
+		sameAttempt := len(next.Attempts) == len(current.Attempts)
+		advanced := current.Status == "pending" && next.Status != "pending" ||
+			current.Status == "accepted" && current.Kind != "email" && (next.Status == "delivered" || next.Status == "failed")
+		if len(next.Attempts) > len(current.Attempts) || sameAttempt && advanced {
+			latest.To[i] = next
+			changed = true
 		}
 	}
-	return saveSentMessage(settingsPath, *item)
+	*item = latest
+	if !changed {
+		return nil
+	}
+	return saveSentMessage(settingsPath, latest)
 }
 
 func terminalText(value string) string {
@@ -326,6 +400,12 @@ func runMessages(ctx context.Context, client profile, profilePath, settingsPath 
 		return commandHelp("messages")
 	}
 	inbox := inboxPath(profilePath, client.ID)
+	// Recover an interrupted clear before reading local history or retry data.
+	if args[0] == "list" || args[0] == "show" || args[0] == "retry" {
+		if _, err := currentInboxGeneration(inbox); err != nil {
+			return err
+		}
+	}
 	switch {
 	case args[0] == "show" || args[0] == "retry":
 		return runMessageResult(ctx, client, settingsPath, args[0], args[1:])
@@ -396,14 +476,7 @@ func runMessages(ctx context.Context, client profile, profilePath, settingsPath 
 			return fmt.Errorf("lock local inbox: %w", err)
 		}
 		defer unlock()
-		// Keep the inbox inode so the background receiver can continue appending.
-		if err := os.Truncate(inbox, 0); err != nil && !errors.Is(err, os.ErrNotExist) {
-			return err
-		}
-		if err := os.RemoveAll(inbox + ".attachments"); err != nil {
-			return fmt.Errorf("clear received attachments: %w", err)
-		}
-		if err := os.RemoveAll(sentDirectory(settingsPath)); err != nil {
+		if err := clearInbox(inbox); err != nil {
 			return err
 		}
 		fmt.Println("✅ Cleared local message history.")

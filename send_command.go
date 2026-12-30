@@ -196,6 +196,8 @@ func runSend(ctx context.Context, client profile, settingsPath string, args []st
 }
 
 func sendMessage(ctx context.Context, client profile, input sendRequest, key, settingsPath string, targetLabels []string, file *messageFile, jsonOutput bool) error {
+	inbox := inboxPath(settingsPath, client.ID)
+	generation, historyErr := currentInboxGeneration(inbox)
 	showProgress("Sending", jsonOutput)
 	response, err := postMessage(ctx, client, "/api/v1/messages", input, key, file)
 	if err != nil {
@@ -239,15 +241,14 @@ func sendMessage(ctx context.Context, client profile, input sendRequest, key, se
 		title = result.From.Name
 	}
 	targetRefs := historyTargetLabels(input.To, targetLabels, result)
-	if err := saveSentMessage(settingsPath, sentMessage{
-		ID: result.ID, Workspace: result.Workspace, From: result.From, CreatedAt: result.CreatedAt,
-		Title: title, Content: input.Content, Targets: targetLabels, TargetRefs: targetRefs, To: result.To, Attachment: result.Attachment,
-	}); err != nil {
-		fmt.Fprintln(os.Stderr, "Message submitted, but local history could not be saved:", err)
-	} else if file != nil && result.Attachment != nil {
-		if err := saveMessageFile(sentDirectory(settingsPath), result.ID+".attachment", file.Data); err != nil {
-			fmt.Fprintln(os.Stderr, "Message submitted, but the local attachment could not be saved:", err)
-		}
+	if historyErr == nil {
+		historyErr = recordSentMessage(inbox, generation, settingsPath, sentMessage{
+			ID: result.ID, Workspace: result.Workspace, From: result.From, CreatedAt: result.CreatedAt,
+			Title: title, Content: input.Content, Targets: targetLabels, TargetRefs: targetRefs, To: result.To, Attachment: result.Attachment,
+		}, file)
+	}
+	if historyErr != nil {
+		fmt.Fprintln(os.Stderr, "Message submitted, but local history could not be saved:", historyErr)
 	}
 	if err := printMessageResult(result, jsonOutput, false); err != nil {
 		return err
