@@ -204,10 +204,21 @@ func uploadExternalFile(ctx context.Context, client profile, path string, data [
 	return nil
 }
 
+func validFileMediaType(value string) bool {
+	if len(value) == 0 || len(value) > 255 || strings.IndexFunc(value, func(r rune) bool { return r < 32 || r > 126 }) >= 0 {
+		return false
+	}
+	mediaType, _, err := mime.ParseMediaType(value)
+	if err != nil {
+		return false
+	}
+	major, minor, ok := strings.Cut(mediaType, "/")
+	return ok && major != "" && minor != "" && !strings.ContainsAny(major+minor, "/*")
+}
 func validFileDescriptor(d fileDescriptor) bool {
 	key, err := base64.RawURLEncoding.DecodeString(d.Key)
 	hash, e := base64.RawURLEncoding.DecodeString(d.SHA256)
-	return err == nil && len(key) == 32 && e == nil && len(hash) == 32 && d.Format == "rfc8188-aes128gcm" && d.MetadataVersion >= 1 && d.Size > 0 && d.Size <= maxAttachmentBytes && d.Name != "" && d.MediaType != "" && endpointUUID.MatchString(d.FileID) && endpointUUID.MatchString(d.CipherID) && d.CiphertextSize == d.Size+57+17*((d.Size+recordPlain-1)/recordPlain)
+	return err == nil && len(key) == 32 && e == nil && len(hash) == 32 && d.Format == "rfc8188-aes128gcm" && d.MetadataVersion >= 1 && d.Size > 0 && d.Size <= maxAttachmentBytes && d.Name != "" && validFileMediaType(d.MediaType) && endpointUUID.MatchString(d.FileID) && endpointUUID.MatchString(d.CipherID) && d.CiphertextSize == d.Size+57+17*((d.Size+recordPlain-1)/recordPlain)
 }
 
 func findDownloadDescriptor(inbox, settingsPath, server, value string) (*fileDescriptor, error) {
