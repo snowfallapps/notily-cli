@@ -50,34 +50,53 @@ type hookResult struct {
 	HandledAt time.Time `json:"handled_at"`
 }
 
-func loadHookSettings(path string) (*hookSettings, error) {
+const maxHookConfigSize = 64 << 10
+
+func readHookConfig(path string) ([]byte, error) {
 	file, err := os.Open(path)
+	if err != nil {
+		return nil, err
+	}
+	defer file.Close()
+	contents, err := io.ReadAll(io.LimitReader(file, maxHookConfigSize+1))
+	if err != nil {
+		return nil, fmt.Errorf("read %s: %w", path, err)
+	}
+	if len(contents) > maxHookConfigSize {
+		return nil, fmt.Errorf("%s exceeds the 64 KiB size limit", path)
+	}
+	return contents, nil
+}
+
+// Mask comments with spaces to keep original byte offsets available to editors.
+func hookJSON(contents []byte) []byte {
+	return hookComments.ReplaceAllFunc(contents, func(token []byte) []byte {
+		if token[0] == '/' {
+			return bytes.Repeat([]byte{' '}, len(token))
+		}
+		return token
+	})
+}
+
+func loadHookSettings(path string) (*hookSettings, error) {
+	contents, err := readHookConfig(path)
 	if errors.Is(err, os.ErrNotExist) {
 		return nil, nil
 	}
 	if err != nil {
 		return nil, err
 	}
-	defer file.Close()
+	return parseHookSettings(path, contents)
+}
 
+func parseHookSettings(path string, contents []byte) (*hookSettings, error) {
+	if len(contents) > maxHookConfigSize {
+		return nil, fmt.Errorf("%s exceeds the 64 KiB size limit", path)
+	}
 	var settings struct {
 		MessageReceived *messageHookConfig `json:"message.received"`
 	}
-	const maxConfigSize = 64 << 10
-	contents, err := io.ReadAll(io.LimitReader(file, maxConfigSize+1))
-	if err != nil {
-		return nil, fmt.Errorf("read %s: %w", path, err)
-	}
-	if len(contents) > maxConfigSize {
-		return nil, fmt.Errorf("%s exceeds the 64 KiB size limit", path)
-	}
-	contents = hookComments.ReplaceAllFunc(contents, func(token []byte) []byte {
-		if token[0] == '/' {
-			return nil
-		}
-		return token
-	})
-	decoder := json.NewDecoder(bytes.NewReader(contents))
+	decoder := json.NewDecoder(bytes.NewReader(hookJSON(contents)))
 	decoder.DisallowUnknownFields()
 	if err := decoder.Decode(&settings); err != nil {
 		return nil, fmt.Errorf("read %s: %w", path, err)

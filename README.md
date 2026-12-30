@@ -235,6 +235,8 @@ redeliver a failed message. Deduplicate external actions by `from` and
 
 The receiver runs up to three commands concurrently by default. Set
 `concurrency` to an integer from 1 to 32; use `1` for sequential execution.
+Once a hook is configured, run `notily hooks set-concurrency 3` to update that
+same field in `hooks.json` without opening an editor.
 An edit applies when the dispatcher admits the next command; running commands
 keep their existing settings and finish independently. If 32 events are waiting,
 it logs a hook failure for the next event and continues receiving messages. Handler exit
@@ -249,3 +251,17 @@ subscribed topics:
 ./notily topics list
 ./notily topics unsubscribe deployments
 ```
+
+### Troubleshooting
+
+Run `notily doctor` to view a copyable local diagnostic summary: CLI version,
+platform, saved profile state, local receiver status, and saved Hook settings
+status, concurrency, and timeout. The command does not contact the server,
+send telemetry, upload data, or modify your configuration. It does not print
+identity, tokens, message history, paths, or Hook commands. A configured profile
+does not imply the server has accepted the saved credentials.
+
+If something is wrong, review the output and paste it into a
+[bug report](https://github.com/snowfallapps/notily-cli/issues/new?template=bug_report.yml)
+along with the steps to reproduce, expected behavior, and actual behavior.
+For security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead.
