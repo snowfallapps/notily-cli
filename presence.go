@@ -5,7 +5,6 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
-	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -231,6 +230,10 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 }
 
 func receiveMessages(ctx context.Context, client profile, profilePath string, inbox *os.File, receiving *atomic.Bool, events *liveHookQueue) (connected bool, err error) {
+	p, _, err := registerE2EE(ctx, client, profilePath)
+	if err != nil {
+		return false, err
+	}
 	device, err := openReadyPresence(ctx, client, "device")
 	if err != nil {
 		if errors.Is(err, errUnauthorized) {
@@ -259,7 +262,7 @@ func receiveMessages(ctx context.Context, client profile, profilePath string, in
 		events.discardWaiting()
 	}()
 	go clearDeletedHistory(liveCtx, client, profilePath)
-	err = receiveWorkspaceMessages(liveCtx, workspace, inbox, client.Server, events)
+	err = receiveWorkspaceMessages(liveCtx, workspace, inbox, client, profilePath, p, events)
 	return true, err
 }
 
@@ -282,8 +285,7 @@ func openReadyPresence(ctx context.Context, client profile, mode string) (*webso
 	return conn, nil
 }
 
-func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *os.File, serverOrigin string, events *liveHookQueue) error {
-	encoder := json.NewEncoder(inbox)
+func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *os.File, client profile, profilePath string, p e2eePrivate, events *liveHookQueue) error {
 	for {
 		var message frame
 		if err := wsjson.Read(ctx, conn, &message); err != nil {
@@ -299,25 +301,28 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 			FromEndpoint: message.FromEndpoint, ToEndpoint: message.ToEndpoint, Topics: message.Topics,
 			CreatedAt: message.CreatedAt, CorrelationID: message.CorrelationID, ReplyTo: message.ReplyTo,
 		}
+		if err := authenticateEvent(ctx, client, profilePath, p, message, &event); err != nil {
+			continue
+		}
 		ack := frame{Type: "ack", ID: message.ID, To: message.From}
 		unlock, err := lockInbox(inbox.Name())
 		if err != nil {
 			return fmt.Errorf("lock local inbox: %w", err)
 		}
-		event.Attachment = message.Attachment
+		if event.Attachment == nil {
+			event.Attachment = message.Attachment
+		}
 		if event.Attachment != nil && event.Attachment.URL != "" {
-			if link, err := messageAttachmentLink(serverOrigin, event.Attachment.URL); err == nil {
+			if link, err := messageAttachmentLink(client.Server, event.Attachment.URL); err == nil {
 				event.Attachment.URL = link.String()
 			} else {
 				event.Attachment.URL = ""
 			}
 		}
 		generation, err := inboxGeneration(inbox.Name())
+		first := false
 		if err == nil {
-			err = encoder.Encode(event)
-		}
-		if err == nil {
-			err = inbox.Sync()
+			first, err = recordAuthenticatedEvent(inbox, event)
 		}
 		unlock()
 		if err != nil {
@@ -328,6 +333,9 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 		}
 		if ctx.Err() != nil {
 			return nil
+		}
+		if !first {
+			continue
 		}
 		if !events.offer(liveHookEvent{event: event, generation: generation, disconnected: ctx.Done()}) {
 			// Never let a slow command delay receipt of the next message.

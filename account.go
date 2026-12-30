@@ -124,6 +124,8 @@ func run(ctx context.Context, args []string) error {
 
 	settingsPath := defaultsPath(path, client.ID)
 	switch args[0] {
+	case "encryption":
+		return runEncryption(ctx, client, path, args[1:])
 	case "autostart":
 		if len(args) != 2 || args[1] != "enable" {
 			return errors.New("use notily autostart enable")
@@ -355,8 +357,20 @@ func saveJSON(path string, value any) error {
 		file.Close()
 		return err
 	}
+	if err := file.Sync(); err != nil {
+		file.Close()
+		return err
+	}
 	if err := file.Close(); err != nil {
 		return err
 	}
-	return os.Rename(file.Name(), path)
+	if err := os.Rename(file.Name(), path); err != nil {
+		return err
+	}
+	parent, err := os.Open(dir)
+	if err != nil {
+		return err
+	}
+	defer parent.Close()
+	return parent.Sync()
 }

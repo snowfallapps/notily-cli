@@ -20,6 +20,7 @@ import (
 )
 
 type localDelivery struct {
+	Encryption string `json:"encryption,omitempty"`
 	endpointRef
 	Status        string     `json:"status"`
 	DeliveryState string     `json:"delivery_state,omitempty"`
@@ -38,16 +39,19 @@ type localDelivery struct {
 }
 
 type sentMessage struct {
-	ID         string          `json:"id"`
-	Workspace  namedRef        `json:"workspace"`
-	From       endpointRef     `json:"from"`
-	CreatedAt  time.Time       `json:"created_at"`
-	Title      string          `json:"title"`
-	Content    string          `json:"content,omitempty"`
-	Targets    []string        `json:"targets"`
-	TargetRefs []historyRef    `json:"target_refs,omitempty"`
-	To         []localDelivery `json:"to"`
-	Attachment *messageFileRef `json:"attachment,omitempty"`
+	Encryption          string          `json:"encryption,omitempty"`
+	EncryptedAttachment *fileDescriptor `json:"_encrypted_attachment,omitempty"`
+	E2EE                *encryptedSend  `json:"e2ee,omitempty"`
+	ID                  string          `json:"id"`
+	Workspace           namedRef        `json:"workspace"`
+	From                endpointRef     `json:"from"`
+	CreatedAt           time.Time       `json:"created_at"`
+	Title               string          `json:"title"`
+	Content             string          `json:"content,omitempty"`
+	Targets             []string        `json:"targets"`
+	TargetRefs          []historyRef    `json:"target_refs,omitempty"`
+	To                  []localDelivery `json:"to"`
+	Attachment          *messageFileRef `json:"attachment,omitempty"`
 }
 
 var dispatchID = regexp.MustCompile("^[0-9a-f]{32}$")
@@ -113,6 +117,7 @@ func deliveryLabel(item localDelivery, createdAt time.Time) string {
 }
 
 type historyRow struct {
+	encryption                string
 	id                        string
 	workspaceID, fromID, toID string
 	at                        time.Time
@@ -205,7 +210,7 @@ func collectHistory(inbox, settingsPath string) ([]historyRow, error) {
 				at = *item.CreatedAt
 			}
 			rows = append(rows, historyRow{id: item.ID, at: at, workspaceID: item.WorkspaceID, fromID: item.From, toID: item.To,
-				from: from, to: to, title: title, content: item.Content, attachment: item.Attachment, attachmentPath: item.AttachmentPath, topics: item.Topics})
+				encryption: item.Encryption, from: from, to: to, title: title, content: item.Content, attachment: item.Attachment, attachmentPath: item.AttachmentPath, topics: item.Topics})
 		}
 		if err := scanner.Err(); err != nil {
 			return nil, err
@@ -231,7 +236,7 @@ func collectHistory(inbox, settingsPath string) ([]historyRow, error) {
 			return nil, err
 		}
 		rows = append(rows, historyRow{id: item.ID, at: item.CreatedAt, workspaceID: item.Workspace.ID, fromID: item.From.ID, from: item.From.Name,
-			to: strings.Join(item.Targets, ", "), title: item.Title, content: item.Content, sent: &item, attachment: item.Attachment})
+			encryption: item.Encryption, to: strings.Join(item.Targets, ", "), title: item.Title, content: item.Content, sent: &item, attachment: item.Attachment})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].at.After(rows[j].at) })
 	return rows, nil
@@ -322,6 +327,9 @@ func bracketHistoryName(name string) string {
 func printHistoryRow(row historyRow, states map[historyRef]historyState, client profile) {
 	currentEndpointID := client.ID
 	fmt.Printf("Title: %s\n", terminalText(row.title))
+	if label := protectionLabel(row.encryption); label != "" {
+		fmt.Println("Protection: " + label)
+	}
 	if row.content != "" {
 		fmt.Printf("Content: %s\n", terminalText(row.content))
 	}
@@ -413,7 +421,11 @@ func runMessages(ctx context.Context, client profile, profilePath, settingsPath 
 		if len(args) != 3 {
 			return errors.New("usage: notily messages download URL FILE")
 		}
-		return downloadMessageFile(ctx, client, args[1], args[2])
+		descriptor, err := findDownloadDescriptor(inboxPath(profilePath, client.ID), settingsPath, client.Server, args[1])
+		if err != nil {
+			return err
+		}
+		return downloadWithDescriptor(ctx, client, args[1], args[2], descriptor)
 	case args[0] == "list":
 		flags := flag.NewFlagSet("messages "+args[0], flag.ContinueOnError)
 		direction := flags.String("direction", "all", "all, sent, or received")
@@ -754,6 +766,14 @@ func deliveryReason(code string) string {
 		return "the recipient's delivery channel is unavailable for this message"
 	case "rate_limited":
 		return "the delivery limit was reached"
+	case "encryption_key_unavailable":
+		return "the recipient encryption key is unavailable; open Notily on that device"
+	case "encryption_key_changed":
+		return "encryption identity changed; verify the device"
+	case "encryption_targets_changed":
+		return "recipient protection changed; review and send again"
+	case "encryption_prepare_expired":
+		return "the send preparation expired; send again explicitly"
 	case "attachment_storage_failed":
 		return "the recipient could not save the attachment"
 	case "invalid_attachment":

@@ -15,25 +15,29 @@ import (
 )
 
 type receivedEvent struct {
-	Type           string          `json:"type"`
-	ID             string          `json:"message_id"`
-	From           string          `json:"from"`
-	To             string          `json:"to"`
-	Text           string          `json:"text"`
-	Title          string          `json:"title,omitempty"`
-	Content        string          `json:"content,omitempty"`
-	ReceivedAt     time.Time       `json:"received_at"`
-	WorkspaceID    string          `json:"workspace_id,omitempty"`
-	WorkspaceName  string          `json:"workspace_name,omitempty"`
-	FromEndpoint   *endpointRef    `json:"from_endpoint,omitempty"`
-	ToEndpoint     *endpointRef    `json:"to_endpoint,omitempty"`
-	Topics         []namedRef      `json:"topics,omitempty"`
-	FromName       string          `json:"from_name,omitempty"`
-	CreatedAt      *time.Time      `json:"created_at,omitempty"`
-	CorrelationID  string          `json:"correlation_id,omitempty"`
-	ReplyTo        string          `json:"reply_to,omitempty"`
-	Attachment     *messageFileRef `json:"attachment,omitempty"`
-	AttachmentPath string          `json:"attachment_path,omitempty"`
+	EncryptedAttachment *fileDescriptor `json:"_encrypted_attachment,omitempty"`
+	Encryption          string          `json:"encryption,omitempty"`
+	AuthenticatedSource string          `json:"authenticated_source,omitempty"`
+	Replay              *replayMarker   `json:"_replay,omitempty"`
+	Type                string          `json:"type"`
+	ID                  string          `json:"message_id"`
+	From                string          `json:"from"`
+	To                  string          `json:"to"`
+	Text                string          `json:"text"`
+	Title               string          `json:"title,omitempty"`
+	Content             string          `json:"content,omitempty"`
+	ReceivedAt          time.Time       `json:"received_at"`
+	WorkspaceID         string          `json:"workspace_id,omitempty"`
+	WorkspaceName       string          `json:"workspace_name,omitempty"`
+	FromEndpoint        *endpointRef    `json:"from_endpoint,omitempty"`
+	ToEndpoint          *endpointRef    `json:"to_endpoint,omitempty"`
+	Topics              []namedRef      `json:"topics,omitempty"`
+	FromName            string          `json:"from_name,omitempty"`
+	CreatedAt           *time.Time      `json:"created_at,omitempty"`
+	CorrelationID       string          `json:"correlation_id,omitempty"`
+	ReplyTo             string          `json:"reply_to,omitempty"`
+	Attachment          *messageFileRef `json:"attachment,omitempty"`
+	AttachmentPath      string          `json:"attachment_path,omitempty"`
 }
 
 func inboxPath(profilePath, endpointID string) string {
@@ -118,14 +122,14 @@ func followIncomingMessages(ctx context.Context, path string) error {
 	defer file.Close()
 
 	return followEvents(ctx, file, generation, func(line []byte) error {
-		var event struct {
-			Type string `json:"type"`
-		}
+		var event receivedEvent
 		if json.Unmarshal(line, &event) != nil || event.Type != "message.received" {
 			return nil
 		}
-		_, err := os.Stdout.Write(line)
-		return err
+		event.EncryptedAttachment = nil
+		event.Replay = nil
+		event.AuthenticatedSource = ""
+		return json.NewEncoder(os.Stdout).Encode(event)
 	})
 }
 

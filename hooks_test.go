@@ -44,7 +44,7 @@ func TestMessageHookReloadsWhileRunning(t *testing.T) {
 		if err != nil {
 			t.Fatal(err)
 		}
-		event := receivedEvent{Type: "message.received", ID: id, From: sender, Text: text}
+		event := receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", ID: id, From: sender, Text: text}
 		if err := json.NewEncoder(inbox).Encode(event); err != nil {
 			t.Fatal(err)
 		}
@@ -68,7 +68,7 @@ func TestMessageHookReloadsWhileRunning(t *testing.T) {
 	if err := os.WriteFile(filepath.Join(dir, "hook-"+endpoint+".offset"), []byte("0\n"), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	if err := json.NewEncoder(inbox).Encode(receivedEvent{Type: "message.received", From: sender, Text: "historical"}); err != nil {
+	if err := json.NewEncoder(inbox).Encode(receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", From: sender, Text: "historical"}); err != nil {
 		t.Fatal(err)
 	}
 	hook := messageHook{configPath: configPath}
@@ -103,7 +103,7 @@ func TestMessageHookReloadsWhileRunning(t *testing.T) {
 	if err := runMessages(ctx, profile{ID: endpoint}, profilePath, defaultsPath(profilePath, endpoint), []string{"clear", "--yes"}); err != nil {
 		t.Fatal(err)
 	}
-	events <- liveHookEvent{event: receivedEvent{Type: "message.received", ID: "stale", From: sender, Text: "stale"}}
+	events <- liveHookEvent{event: receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", ID: "stale", From: sender, Text: "stale"}}
 	appendMessage("four", "after clear")
 	waitForOutput(second, "updated rule\nlast valid rule\nafter clear\n")
 }
@@ -111,7 +111,7 @@ func TestMessageHookReloadsWhileRunning(t *testing.T) {
 func TestDisconnectedHookDropsQueuedCommands(t *testing.T) {
 	ctx, cancel := context.WithCancel(t.Context())
 	events := make(chan liveHookEvent, 1)
-	events <- liveHookEvent{event: receivedEvent{Type: "message.received", Text: "deploy stale version"}, disconnected: ctx.Done()}
+	events <- liveHookEvent{event: receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", Text: "deploy stale version"}, disconnected: ctx.Done()}
 	cancel()
 	close(events)
 	dir := t.TempDir()
@@ -132,7 +132,7 @@ func TestDisconnectedHookDropsQueuedCommands(t *testing.T) {
 	}
 	// The same worker must still process a new connection's live event.
 	fresh := make(chan liveHookEvent, 1)
-	fresh <- liveHookEvent{event: receivedEvent{Type: "message.received", ID: "live"}}
+	fresh <- liveHookEvent{event: receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", ID: "live"}}
 	close(fresh)
 	if err := hook.run(t.Context(), inbox, fresh); err != nil || hook.configError == "" {
 		t.Fatalf("reconnected hook did not load the live configuration: %v", err)
@@ -146,7 +146,7 @@ func TestInboxRecoversInterruptedClearBeforeRefill(t *testing.T) {
 			const endpoint = "22222222-2222-4222-8222-222222222222"
 			inbox := inboxPath(path, endpoint)
 			sent := sentDirectory(defaultsPath(path, endpoint))
-			if err := os.WriteFile(inbox, []byte("history\n"), 0o600); err != nil {
+			if err := os.WriteFile(inbox, []byte("{\"type\":\"message.received\"}\n"), 0o600); err != nil {
 				t.Fatal(err)
 			}
 			for _, dir := range []string{sent, inbox + ".attachments"} {
@@ -242,7 +242,7 @@ func TestHookConcurrency(t *testing.T) {
 			}()
 			ids := []string{"a", "b", "c", "d"}
 			for _, id := range ids {
-				if !q.offer(liveHookEvent{event: receivedEvent{Type: "message.received", ID: id, From: sender, Text: id}}) {
+				if !q.offer(liveHookEvent{event: receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", ID: id, From: sender, Text: id}}) {
 					t.Fatal("unexpected full queue")
 				}
 			}
@@ -335,7 +335,7 @@ func TestExpiredLiveHookDoesNotExecute(t *testing.T) {
 	const sender = "11111111-1111-4111-8111-111111111111"
 	settings := &hookSettings{config: messageHookConfig{Command: []string{"/usr/bin/touch", marker}, TimeoutSeconds: 5}, allowed: map[string]struct{}{sender: {}}}
 	created := time.Now().Add(-25 * time.Hour)
-	item := liveHookEvent{event: receivedEvent{Type: "message.received", ID: "expired", From: sender, CreatedAt: &created}}
+	item := liveHookEvent{event: receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", ID: "expired", From: sender, CreatedAt: &created}}
 	if err := runLiveHook(t.Context(), inbox, item, settings); err != nil {
 		t.Fatal(err)
 	}

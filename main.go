@@ -16,6 +16,8 @@ import (
 )
 
 type frame struct {
+	Encryption    string          `json:"encryption,omitempty"`
+	E2EE          *encryptedFrame `json:"e2ee,omitempty"`
 	Type          string          `json:"type"`
 	ID            string          `json:"id"`
 	To            string          `json:"to,omitempty"`

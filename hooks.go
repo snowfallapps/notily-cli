@@ -25,15 +25,17 @@ const (
 )
 
 type messageHookConfig struct {
-	Command        []string `json:"command"`
-	AllowedFrom    []string `json:"allowed_from"`
-	TimeoutSeconds int      `json:"timeout_seconds"`
-	Concurrency    int      `json:"concurrency,omitempty"`
+	Command                   []string `json:"command"`
+	AllowedFrom               []string `json:"allowed_from"`
+	AllowedServerReadableFrom []string `json:"allowed_server_readable_from,omitempty"`
+	TimeoutSeconds            int      `json:"timeout_seconds"`
+	Concurrency               int      `json:"concurrency,omitempty"`
 }
 
 type hookSettings struct {
-	config  messageHookConfig
-	allowed map[string]struct{}
+	config                messageHookConfig
+	allowed               map[string]struct{}
+	allowedServerReadable map[string]struct{}
 }
 
 type messageHook struct {
@@ -117,7 +119,7 @@ func parseHookSettings(path string, contents []byte) (*hookSettings, error) {
 			return nil, errors.New("hooks.json: command arguments cannot contain NUL")
 		}
 	}
-	if len(config.AllowedFrom) == 0 {
+	if len(config.AllowedFrom) == 0 && len(config.AllowedServerReadableFrom) == 0 {
 		return nil, errors.New("hooks.json: message.received.allowed_from must list trusted sender Endpoint IDs")
 	}
 	allowed := make(map[string]struct{}, len(config.AllowedFrom))
@@ -127,6 +129,14 @@ func parseHookSettings(path string, contents []byte) (*hookSettings, error) {
 			return nil, errors.New("hooks.json: invalid Endpoint ID in allowed_from")
 		}
 		allowed[id] = struct{}{}
+	}
+	allowedServer := make(map[string]struct{}, len(config.AllowedServerReadableFrom))
+	for _, id := range config.AllowedServerReadableFrom {
+		id = strings.ToLower(id)
+		if !endpointUUID.MatchString(id) {
+			return nil, errors.New("hooks.json: invalid Endpoint ID in allowed_server_readable_from")
+		}
+		allowedServer[id] = struct{}{}
 	}
 	if config.TimeoutSeconds == 0 {
 		config.TimeoutSeconds = 30
@@ -142,7 +152,7 @@ func parseHookSettings(path string, contents []byte) (*hookSettings, error) {
 		return nil, fmt.Errorf("hooks.json: concurrency must be between 1 and %d", maxHookConcurrency)
 	}
 
-	return &hookSettings{config: config, allowed: allowed}, nil
+	return &hookSettings{config: config, allowed: allowed, allowedServerReadable: allowedServer}, nil
 }
 
 // A hook is driven only by acknowledged live events from this connection.
@@ -358,9 +368,26 @@ func (hook *messageHook) reload(inbox *os.File) error {
 }
 
 func (settings *hookSettings) handleMessage(ctx context.Context, event receivedEvent) (*hookResult, error) {
-	if _, allowed := settings.allowed[event.From]; !allowed {
+	allowedSet := settings.allowed
+	switch event.AuthenticatedSource {
+	case "device":
+		if event.Encryption != "e2ee" {
+			return nil, nil
+		}
+	case "server":
+		if event.Encryption != "server_readable" {
+			return nil, nil
+		}
+		allowedSet = settings.allowedServerReadable
+	default:
 		return nil, nil
 	}
+	if _, allowed := allowedSet[event.From]; !allowed {
+		return nil, nil
+	}
+	event.EncryptedAttachment = nil
+	event.Replay = nil
+	event.AuthenticatedSource = ""
 	line, err := json.Marshal(event)
 	if err != nil {
 		return nil, err

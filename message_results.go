@@ -16,6 +16,7 @@ import (
 )
 
 type messageResult struct {
+	Encryption string `json:"encryption,omitempty"`
 	replyFailure
 	ID             string          `json:"id,omitempty"`
 	Workspace      namedRef        `json:"workspace,omitzero"`
@@ -72,9 +73,15 @@ func printMessageResult(result messageResult, jsonOutput, details bool) error {
 	}
 	fmt.Printf("Message: %s\n", result.ID)
 	fmt.Println(deliveryFeedback(result.To, result.CreatedAt))
+	if protection := protectionLabel(result.Encryption); protection != "" {
+		fmt.Println("Protection: " + protection)
+	}
 	for _, target := range result.To {
 		label := deliveryLabel(target, result.CreatedAt)
 		name := terminalText(target.Name)
+		if protection := protectionLabel(target.Encryption); protection != "" {
+			label += " · " + protection
+		}
 		if details {
 			name += " (" + target.ID + ")"
 			at := target.DeliveredAt
@@ -202,7 +209,7 @@ func retryMessage(ctx context.Context, client profile, settingsPath string, orig
 		return err
 	}
 	var file *messageFile
-	if original.Attachment != nil {
+	if original.Attachment != nil && original.EncryptedAttachment == nil {
 		copy, err := os.Open(filepath.Join(sentDirectory(settingsPath), result.ID+".attachment"))
 		if err != nil {
 			return fmt.Errorf("retry requires the original attachment: %w", err)
@@ -218,12 +225,24 @@ func retryMessage(ctx context.Context, client profile, settingsPath string, orig
 		file = &messageFile{messageFileRef: *original.Attachment, Data: data}
 	}
 	input := struct {
-		Workspace  string `json:"workspace"`
-		EndpointID string `json:"endpoint_id"`
-		Title      string `json:"title"`
-		Content    string `json:"content"`
-		Version    int    `json:"version"`
-	}{result.Workspace.ID, to, original.Title, original.Content, len(target.Attempts)}
+		Workspace    string `json:"workspace"`
+		EndpointID   string `json:"endpoint_id"`
+		Title        string `json:"title,omitempty"`
+		Content      string `json:"content,omitempty"`
+		E2EEEnvelope string `json:"e2ee_envelope,omitempty"`
+		Version      int    `json:"version"`
+	}{result.Workspace.ID, to, original.Title, original.Content, "", len(target.Attempts)}
+	if target.Encryption == "e2ee" {
+		if original.E2EE == nil || original.E2EE.Envelopes[to] == "" {
+			return errors.New("original encrypted message unavailable; send a new message")
+		}
+		input.E2EEEnvelope = original.E2EE.Envelopes[to]
+		input.Title = ""
+		input.Content = ""
+		file = nil
+	} else if target.Encryption != "server_readable" {
+		return errors.New("original delivery protection unknown; send a new message")
+	}
 	showProgress("Retrying", jsonOutput)
 	response, err := postMessage(ctx, client, "/api/v1/messages/"+result.ID+"/retry", input, "", file)
 	if err != nil {
@@ -283,4 +302,17 @@ func retryRecipient(result messageResult, endpointID string) (localDelivery, err
 		return target, fmt.Errorf("cannot retry delivery to %q: %s", terminalText(target.Name), deliveryReason(reason))
 	}
 	return target, nil
+}
+
+func protectionLabel(value string) string {
+	switch value {
+	case "e2ee":
+		return "End-to-end encrypted"
+	case "mixed":
+		return "Mixed protection"
+	case "server_readable":
+		return "Server-readable"
+	default:
+		return ""
+	}
 }

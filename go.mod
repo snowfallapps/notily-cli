@@ -10,4 +10,7 @@ require (
 	golang.org/x/text v0.44.0
 )
 
-require golang.org/x/sys v0.50.0
+require (
+	github.com/go-jose/go-jose/v4 v4.1.4
+	golang.org/x/sys v0.50.0
+)

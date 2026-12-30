@@ -61,6 +61,8 @@ func clearEndpointHistory(profilePath, id string) {
 	}
 	defer unlock()
 	_ = os.RemoveAll(inbox + ".attachments")
+	_ = os.RemoveAll(inbox + ".replay.d")
+	_ = os.Remove(inbox + ".receipt-pending")
 	_ = os.RemoveAll(sentDirectory(defaultsPath(profilePath, id)))
 	_ = os.Remove(filepath.Join(filepath.Dir(profilePath), "hook-"+id+".offset")) // legacy hook checkpoint
 	_ = os.Remove(inbox + ".generation")
