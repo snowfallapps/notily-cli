@@ -318,6 +318,48 @@ func TestPreparedSendNeverTransmitsPurePlaintext(t *testing.T) {
 	if err != nil || mixed.Title != input.Title || mixed.E2EE.Envelopes[target.EndpointID] == "" {
 		t.Fatalf("mixed delivery preparation failed: %v", err)
 	}
+	input.To = []string{"topic-name:Alerts"}
+	if _, err := prepareEncryptedSend(t.Context(), client, path, input, true, nil); err == nil {
+		t.Fatal("unscoped approval allowed external Topic delivery")
+	}
+	input.ExternalScope = mixed.ExternalScope
+	if _, err := prepareEncryptedSend(t.Context(), client, path, input, true, nil); err != nil {
+		t.Fatalf("matching external routes rejected: %v", err)
+	}
+	input.ExternalScope = digest64([]byte("previous route"))
+	if _, err := prepareEncryptedSend(t.Context(), client, path, input, true, nil); err == nil {
+		t.Fatal("stale scope allowed external Topic delivery")
+	}
+}
+
+func TestTopicConfirmationBindsEligibleExternalRoutes(t *testing.T) {
+	first := preparedRecipient{
+		endpointRef: endpointRef{namedRef: namedRef{ID: "one", Name: "Alerts"}, Kind: "webhook"},
+		Encryption:  "server_readable", RouteVersion: 1,
+	}
+	second := preparedRecipient{
+		endpointRef: endpointRef{namedRef: namedRef{ID: "two", Name: "Team"}, Kind: "email"},
+		Encryption:  "server_readable", Code: "recipient_paused",
+	}
+	prep := preparedMessage{Workspace: "workspace", To: []preparedRecipient{first, second}}
+	approved := externalScope(prep)
+	if approved == "" {
+		t.Fatal("missing approval scope")
+	}
+	prep.To = []preparedRecipient{first}
+	if externalScope(prep) != approved {
+		t.Fatal("paused recipient included in the approved scope")
+	}
+	second.Code = ""
+	prep.To = []preparedRecipient{second, first}
+	if externalScope(prep) == approved {
+		t.Fatal("approval expanded to a new recipient")
+	}
+	first.RouteVersion++
+	prep.To = []preparedRecipient{first}
+	if externalScope(prep) == approved {
+		t.Fatal("approval survived a routing change")
+	}
 }
 
 func TestReceiptJournalCrashRecovery(t *testing.T) {

@@ -50,7 +50,8 @@ Options:
   --title TITLE             Message title instead of a positional title
   --content TEXT            Message body
   --attach FILE             Attach one local file
-  --allow-server-readable   explicitly authorize Email/Webhook content
+  --allow-server-readable[=SCOPE]
+                            Approve Email/Webhook delivery. Topics require the displayed scope
   --json                    Print the result as JSON
   --idempotency-key KEY     Reuse the same key when retrying a send
   --correlation-id ID       Associate the message with a workflow
@@ -60,6 +61,7 @@ Options:
 type sendRequest struct {
 	E2EE                *encryptedSend `json:"e2ee,omitempty"`
 	AllowServerReadable bool           `json:"-"`
+	ExternalScope       string         `json:"-"`
 	Workspace           string         `json:"workspace"`
 	To                  []string       `json:"to"`
 	Title               string         `json:"title,omitempty"`
@@ -88,7 +90,21 @@ func runSend(ctx context.Context, client profile, settingsPath string, args []st
 	ttl := flags.Int("ttl", 86400, "mobile delivery lifetime in seconds")
 	attachmentPath := flags.String("attach", "", "attach a local file")
 	jsonOutput := flags.Bool("json", false, "print the result as JSON")
-	allowExternal := flags.Bool("allow-server-readable", false, "explicitly allow Email and Webhook recipients to read message contents")
+	var allowExternal bool
+	var externalScope string
+	flags.BoolFunc("allow-server-readable", "approve Email and Webhook delivery", func(value string) error {
+		externalScope = ""
+		if enabled, err := strconv.ParseBool(value); err == nil {
+			allowExternal = enabled
+			return nil
+		}
+		if len(value) != len(digest64(nil)) {
+			return errors.New("use the displayed external recipient scope")
+		}
+		allowExternal = true
+		externalScope = value
+		return nil
+	})
 	var targets targetFlags
 	targets.register(flags)
 	flagArgs, positional := splitSendArguments(flags, args)
@@ -196,7 +212,8 @@ func runSend(ctx context.Context, client profile, settingsPath string, args []st
 			return err
 		}
 	}
-	input.AllowServerReadable = *allowExternal
+	input.AllowServerReadable = allowExternal
+	input.ExternalScope = externalScope
 	return sendMessage(ctx, client, input, *key, settingsPath, targetLabels, file, *jsonOutput)
 }
 

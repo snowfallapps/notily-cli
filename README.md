@@ -276,8 +276,10 @@ stop delivery. Keep the local device keys safe; losing them does not automatical
 restore access to previously encrypted files.
 
 Email and Webhook recipients require explicit server-readable authorization.
-Review the listed external destinations and use `--allow-server-readable` if
-you intend to share the message with them. A message with mixed delivery
+Review the listed external destinations. For a Topic, repeat the command with
+the displayed `--allow-server-readable=SCOPE` value. If the external list or
+a destination changes, review the new list and use the new value. For direct
+delivery, `--allow-server-readable` also works. A message with mixed delivery
 protection is not exclusively end-to-end encrypted. API/MCP sends are
 server-readable, not device-signed. Retry is explicit, retains the original
 encrypted envelope and expiry, and never reruns a previously processed Hook.

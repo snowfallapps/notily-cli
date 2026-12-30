@@ -7,14 +7,17 @@ import (
 	"fmt"
 	"os"
 	"path/filepath"
+	"slices"
+	"strings"
 	"time"
 )
 
 type preparedRecipient struct {
 	endpointRef
-	Encryption string        `json:"encryption"`
-	Identity   *e2eeIdentity `json:"identity,omitempty"`
-	Code       string        `json:"code,omitempty"`
+	RouteVersion int64         `json:"route_version,omitempty"`
+	Encryption   string        `json:"encryption"`
+	Identity     *e2eeIdentity `json:"identity,omitempty"`
+	Code         string        `json:"code,omitempty"`
 }
 type preparedMessage struct {
 	ID             string              `json:"id"`
@@ -32,6 +35,30 @@ type encryptedSend struct {
 	Descriptor *fileDescriptor   `json:"-"`
 	PrepareID  string            `json:"prepare_id"`
 	Envelopes  map[string]string `json:"envelopes"`
+}
+
+func includesTopic(to []string) bool {
+	for _, ref := range to {
+		if strings.HasPrefix(ref, "topic:") || strings.HasPrefix(ref, "topic-name:") {
+			return true
+		}
+	}
+	return false
+}
+
+// A fresh Prepare has a different ID even when the approved routes are identical.
+func externalScope(prep preparedMessage) string {
+	var routes []string
+	for _, r := range prep.To {
+		if r.Code == "" && r.Encryption == "server_readable" {
+			routes = append(routes, fmt.Sprintf("%s %s %d %q", r.ID, r.Kind, r.RouteVersion, r.Name))
+		}
+	}
+	if len(routes) == 0 {
+		return ""
+	}
+	slices.Sort(routes)
+	return digest64([]byte(prep.Workspace + "\n" + prep.From.ID + "\n" + strings.Join(routes, "\n")))
 }
 
 func prepareEncryptedSend(ctx context.Context, client profile, path string, input sendRequest, external bool, file *messageFile) (sendRequest, error) {
@@ -62,7 +89,6 @@ func prepareEncryptedSend(ctx context.Context, client profile, path string, inpu
 	output.E2EE = &encryptedSend{PrepareID: prep.ID, Envelopes: map[string]string{}}
 	output.Title = ""
 	output.Content = ""
-	hasExternal := false
 	seen := map[string]bool{}
 	for _, r := range prep.To {
 		if !endpointUUID.MatchString(r.ID) || seen[r.ID] {
@@ -85,13 +111,18 @@ func prepareEncryptedSend(ctx context.Context, client profile, path string, inpu
 			if r.Kind != "email" && r.Kind != "webhook" {
 				return input, errors.New("unexpected external delivery")
 			}
-			fmt.Fprintf(os.Stderr, "Server-readable recipient: %s (%s)\n", terminalText(r.Name), r.Kind)
-			hasExternal = true
+			fmt.Fprintf(os.Stderr, "Server-readable recipient: %s (%s, %s)\n", terminalText(r.Name), r.Kind, r.ID)
 		}
 	}
-	if hasExternal && !external {
-		return input, errors.New("external recipients can read message contents; confirm with --allow-server-readable")
+	scope := externalScope(prep)
+	if input.ExternalScope != "" && scope == "" {
+		return input, errors.New("external recipients changed; review them again before sending")
 	}
+	requireScope := includesTopic(input.To) || input.ExternalScope != ""
+	if scope != "" && (!external || (requireScope && input.ExternalScope != scope)) {
+		return input, fmt.Errorf("external recipients can read message contents; confirm with --allow-server-readable=%s", scope)
+	}
+	output.ExternalScope = scope
 	descriptor, devices, err := stageEncryptedFile(ctx, client, prep, file)
 	if err != nil {
 		return input, err
@@ -147,21 +178,19 @@ func prepareEncryptedSend(ctx context.Context, client profile, path string, inpu
 			return input, errors.New("recipient encryption protection unavailable")
 		}
 	}
-	if hasExternal && descriptor != nil {
+	if scope != "" && descriptor != nil {
 		if err := stageExternalCopy(ctx, client, prep, descriptor, file); err != nil {
 			return input, err
 		}
-	}
-	if (output.Title != "" || output.Content != "") && !external {
-		return input, errors.New("external recipients can read message contents; confirm with --allow-server-readable")
 	}
 	return output, nil
 }
 
 type preparedReplay struct {
-	Fingerprint string          `json:"fingerprint"`
-	Request     sendRequest     `json:"request"`
-	Descriptor  *fileDescriptor `json:"descriptor,omitempty"`
+	ExternalScope string          `json:"external_scope,omitempty"`
+	Fingerprint   string          `json:"fingerprint"`
+	Request       sendRequest     `json:"request"`
+	Descriptor    *fileDescriptor `json:"descriptor,omitempty"`
 }
 
 func preparedSendForKey(ctx context.Context, client profile, path, inbox, generation, key string, input sendRequest, file *messageFile) (sendRequest, error) {
@@ -206,8 +235,13 @@ func preparedSendForKey(ctx context.Context, client profile, path, inbox, genera
 			return input, errors.New("idempotency key belongs to a different request")
 		}
 		saved.Request.E2EE.Descriptor = saved.Descriptor
-		if (saved.Request.Title != "" || saved.Request.Content != "") && !input.AllowServerReadable {
-			return input, errors.New("external recipients can read message contents; confirm with --allow-server-readable")
+		if input.ExternalScope != "" && saved.ExternalScope != input.ExternalScope {
+			return input, errors.New("external recipients differ from the original request")
+		}
+		if saved.ExternalScope != "" || saved.Request.Title != "" || saved.Request.Content != "" {
+			if !input.AllowServerReadable || (includesTopic(input.To) && input.ExternalScope == "") {
+				return input, errors.New("use the original external recipient authorization to replay this request")
+			}
 		}
 		return saved.Request, nil
 	}
@@ -230,7 +264,8 @@ func preparedSendForKey(ctx context.Context, client profile, path, inbox, genera
 	if current != generation {
 		return input, errors.New("history was cleared during message preparation; send again explicitly")
 	}
-	if err := saveJSON(cache, preparedReplay{fingerprint, sealed, sealed.E2EE.Descriptor}); err != nil {
+	replay := preparedReplay{ExternalScope: sealed.ExternalScope, Fingerprint: fingerprint, Request: sealed, Descriptor: sealed.E2EE.Descriptor}
+	if err := saveJSON(cache, replay); err != nil {
 		return input, err
 	}
 	return sealed, nil
