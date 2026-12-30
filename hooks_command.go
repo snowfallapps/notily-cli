@@ -39,7 +39,9 @@ const hooksTemplate = `{
   // }
   //
   // Configuration fields
-  // allowed_from (required, array of ID strings): Sender endpoints allowed to trigger the command.
+  // allowed_from (array of ID strings): Verified device-signed senders allowed to trigger the command.
+  // allowed_server_readable_from (array of ID strings): Explicitly trusted API/MCP senders.
+  // At least one list is required; unknown or unsigned device messages never trigger the command.
   // command (required, array of strings): Absolute executable path, then one string per argument.
   // timeout_seconds (optional, integer): Time limit in seconds, from 1 to 3600. Default: 30.
   // concurrency (optional, integer): Simultaneous commands, from 1 to 32. Default: 3. Use 1 for ordered execution.

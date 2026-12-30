@@ -50,6 +50,8 @@ Options:
   --title TITLE             Message title instead of a positional title
   --content TEXT            Message body
   --attach FILE             Attach one local file
+  --allow-server-readable[=SCOPE]
+                            Approve Email/Webhook delivery. Topics require the displayed scope
   --json                    Print the result as JSON
   --idempotency-key KEY     Reuse the same key when retrying a send
   --correlation-id ID       Associate the message with a workflow
@@ -57,13 +59,16 @@ Options:
   --ttl SECONDS             Mobile delivery lifetime`
 
 type sendRequest struct {
-	Workspace     string   `json:"workspace"`
-	To            []string `json:"to"`
-	Title         string   `json:"title,omitempty"`
-	Content       string   `json:"content,omitempty"`
-	TTL           *int     `json:"ttl,omitempty"`
-	CorrelationID string   `json:"correlation_id,omitempty"`
-	ReplyTo       string   `json:"reply_to,omitempty"`
+	E2EE                *encryptedSend `json:"e2ee,omitempty"`
+	AllowServerReadable bool           `json:"-"`
+	ExternalScope       string         `json:"-"`
+	Workspace           string         `json:"workspace"`
+	To                  []string       `json:"to"`
+	Title               string         `json:"title,omitempty"`
+	Content             string         `json:"content,omitempty"`
+	TTL                 *int           `json:"ttl,omitempty"`
+	CorrelationID       string         `json:"correlation_id,omitempty"`
+	ReplyTo             string         `json:"reply_to,omitempty"`
 }
 
 type sendExit struct {
@@ -85,6 +90,21 @@ func runSend(ctx context.Context, client profile, settingsPath string, args []st
 	ttl := flags.Int("ttl", 86400, "mobile delivery lifetime in seconds")
 	attachmentPath := flags.String("attach", "", "attach a local file")
 	jsonOutput := flags.Bool("json", false, "print the result as JSON")
+	var allowExternal bool
+	var externalScope string
+	flags.BoolFunc("allow-server-readable", "approve Email and Webhook delivery", func(value string) error {
+		externalScope = ""
+		if enabled, err := strconv.ParseBool(value); err == nil {
+			allowExternal = enabled
+			return nil
+		}
+		if len(value) != len(digest64(nil)) {
+			return errors.New("use the displayed external recipient scope")
+		}
+		allowExternal = true
+		externalScope = value
+		return nil
+	})
 	var targets targetFlags
 	targets.register(flags)
 	flagArgs, positional := splitSendArguments(flags, args)
@@ -192,16 +212,22 @@ func runSend(ctx context.Context, client profile, settingsPath string, args []st
 			return err
 		}
 	}
+	input.AllowServerReadable = allowExternal
+	input.ExternalScope = externalScope
 	return sendMessage(ctx, client, input, *key, settingsPath, targetLabels, file, *jsonOutput)
 }
 
 func sendMessage(ctx context.Context, client profile, input sendRequest, key, settingsPath string, targetLabels []string, file *messageFile, jsonOutput bool) error {
 	inbox := inboxPath(settingsPath, client.ID)
 	generation, historyErr := currentInboxGeneration(inbox)
-	showProgress("Sending", jsonOutput)
-	response, err := postMessage(ctx, client, "/api/v1/messages", input, key, file)
+	sealed, err := preparedSendForKey(ctx, client, settingsPath, inbox, generation, key, input, file)
 	if err != nil {
-		return unconfirmedSendError("send", "", key, err)
+		return err
+	}
+	showProgress("Sending", jsonOutput)
+	response, err := postMessage(ctx, client, "/api/v1/messages", sealed, key, nil)
+	if err != nil {
+		return unconfirmedSendError("send", sealed.E2EE.PrepareID, key, err)
 	}
 	defer response.Body.Close()
 	var result messageResult
@@ -212,7 +238,7 @@ func sendMessage(ctx context.Context, client profile, input sendRequest, key, se
 		if response.StatusCode >= 500 {
 			err = result.responseError(response)
 		}
-		return unconfirmedSendError("send", "", key, err)
+		return unconfirmedSendError("send", sealed.E2EE.PrepareID, key, err)
 	}
 	if result.ID == "" || len(result.To) == 0 {
 		if jsonOutput {
@@ -236,6 +262,14 @@ func sendMessage(ctx context.Context, client profile, input sendRequest, key, se
 		}
 		return fmt.Errorf("send rejected: %w", result.responseError(response))
 	}
+	if result.ID != sealed.E2EE.PrepareID {
+		return unconfirmedSendError("send", sealed.E2EE.PrepareID, key, errors.New("encrypted message receipt ID mismatch"))
+	}
+	if d := sealed.E2EE.Descriptor; d != nil && result.Attachment != nil {
+		result.Attachment.Name = d.Name
+		result.Attachment.Size = d.Size
+		result.Attachment.MediaType = d.MediaType
+	}
 	title := input.Title
 	if title == "" {
 		title = result.From.Name
@@ -244,7 +278,7 @@ func sendMessage(ctx context.Context, client profile, input sendRequest, key, se
 	if historyErr == nil {
 		historyErr = recordSentMessage(inbox, generation, settingsPath, sentMessage{
 			ID: result.ID, Workspace: result.Workspace, From: result.From, CreatedAt: result.CreatedAt,
-			Title: title, Content: input.Content, Targets: targetLabels, TargetRefs: targetRefs, To: result.To, Attachment: result.Attachment,
+			Encryption: result.Encryption, E2EE: sealed.E2EE, EncryptedAttachment: sealed.E2EE.Descriptor, Title: title, Content: input.Content, Targets: targetLabels, TargetRefs: targetRefs, To: result.To, Attachment: result.Attachment,
 		}, file)
 	}
 	if historyErr != nil {

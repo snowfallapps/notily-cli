@@ -212,7 +212,7 @@ editing there. `notily hooks path` prints only the absolute path to `hooks.json`
 }
 ```
 
-Use the sending endpoint IDs in `allowed_from`. In `command` arguments,
+Use the signing device Endpoint IDs in `allowed_from`. To authorize a trusted API or MCP sender whose contents are server-readable, configure its Endpoint ID separately in `allowed_server_readable_from`. Both lists default to deny. In `command` arguments,
 `{{message.text}}` expands to the compatibility text, including any explicit
 title. A standalone placeholder passes the text as a single argument. The
 full `message.received` JSON event is available on stdin, including the
@@ -265,3 +265,26 @@ If something is wrong, review the output and paste it into a
 [bug report](https://github.com/snowfallapps/notily-cli/issues/new?template=bug_report.yml)
 along with the steps to reproduce, expected behavior, and actual behavior.
 For security vulnerabilities, follow [SECURITY.md](SECURITY.md) instead.
+
+### Message protection
+
+Notily creates independent encryption and signing keys for this authorized device.
+Device-to-device messages are encrypted before submission, and signatures are
+verified before acknowledgement or Hook execution. First-time device trust is
+based on the authenticated directory; unexpected changes to known device keys
+stop delivery. Keep local device keys safe: they protect device message text and cannot be recovered from the server. Shared Library attachments are encrypted at rest with service-managed per-file keys; the service can read these file keys, not encrypted device message text.
+
+Email and Webhook recipients require explicit server-readable authorization.
+Review the listed external destinations. For a Topic, repeat the command with
+the displayed `--allow-server-readable=SCOPE` value. If the external list or
+a destination changes, review the new list and use the new value. For direct
+delivery, `--allow-server-readable` also works. A message with mixed delivery
+protection is not exclusively end-to-end encrypted. API/MCP sends are
+server-readable, not device-signed. Retry is explicit, retains the original
+encrypted envelope and expiry, and never reruns a previously processed Hook.
+
+Known device key changes are rejected until verified. Use `notily encryption
+trust-rotation ENDPOINT --yes` to accept a complete authenticated rotation
+chain from the pinned old key. Use `notily encryption rotate --yes` for an
+explicit local rotation, The CLI uses the new identity for its next authenticated receipt. Loss of the old key
+requires re-enrollment, not silent replacement.

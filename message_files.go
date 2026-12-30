@@ -21,10 +21,13 @@ import (
 const maxAttachmentBytes = 100 << 20
 
 type messageFileRef struct {
-	Name      string `json:"name"`
-	Size      int    `json:"size"`
-	MediaType string `json:"media_type,omitempty"`
-	URL       string `json:"url,omitempty"`
+	ID         string `json:"id,omitempty"`
+	CipherID   string `json:"cipher_id,omitempty"`
+	Encryption string `json:"encryption,omitempty"`
+	Name       string `json:"name"`
+	Size       int    `json:"size"`
+	MediaType  string `json:"media_type,omitempty"`
+	URL        string `json:"url,omitempty"`
 }
 
 type messageFile struct {
@@ -138,6 +141,11 @@ func messageAttachmentLink(server, value string) (*url.URL, error) {
 			return link, nil
 		}
 	}
+	if id, ok := strings.CutPrefix(link.Path, "/api/v1/e2ee/files/"); ok {
+		if id, ok := strings.CutSuffix(id, "/download"); ok && endpointUUID.MatchString(id) {
+			return link, nil
+		}
+	}
 	id, prefix := strings.CutPrefix(link.Path, "/api/v1/messages/")
 	id, suffix := strings.CutSuffix(id, "/attachment")
 	if !prefix || !suffix || !dispatchID.MatchString(id) {
@@ -147,9 +155,52 @@ func messageAttachmentLink(server, value string) (*url.URL, error) {
 }
 
 func downloadMessageFile(ctx context.Context, client profile, value, destination string) error {
+	return downloadWithDescriptor(ctx, client, value, destination, nil)
+}
+func downloadWithDescriptor(ctx context.Context, client profile, value, destination string, descriptor *fileDescriptor) error {
 	link, err := messageAttachmentLink(client.Server, value)
 	if err != nil {
 		return err
+	}
+	if descriptor == nil && strings.HasPrefix(link.Path, "/api/v1/e2ee/files/") {
+		return errors.New("encrypted attachment key unavailable")
+	}
+	if descriptor != nil && strings.HasPrefix(link.Path, "/api/v1/e2ee/files/") {
+		response, err := doRequestBody(ctx, client, "GET", link.RequestURI(), nil, "", "", 4*time.Minute)
+		if err != nil {
+			return err
+		}
+		defer response.Body.Close()
+		if response.StatusCode != 200 {
+			return readRequestError(response)
+		}
+		data, err := io.ReadAll(io.LimitReader(response.Body, int64(descriptor.CiphertextSize)+1))
+		if err != nil {
+			return err
+		}
+		plain, err := decryptFile(data, *descriptor)
+		if err != nil {
+			return err
+		}
+		target, err := os.OpenFile(destination, os.O_WRONLY|os.O_CREATE|os.O_EXCL, 0600)
+		if err != nil {
+			return err
+		}
+		saved := false
+		defer func() {
+			target.Close()
+			if !saved {
+				os.Remove(destination)
+			}
+		}()
+		if _, err = target.Write(plain); err != nil {
+			return err
+		}
+		if err = target.Close(); err != nil {
+			return err
+		}
+		saved = true
+		return nil
 	}
 	query := link.Query()
 	query.Set("link", "1")
@@ -184,7 +235,19 @@ func downloadMessageFile(ctx context.Context, client profile, value, destination
 	if response.StatusCode != http.StatusOK {
 		return fmt.Errorf("download failed (HTTP %d)", response.StatusCode)
 	}
-	if _, err := io.Copy(file, response.Body); err != nil {
+	if descriptor != nil {
+		data, err := io.ReadAll(io.LimitReader(response.Body, int64(descriptor.CiphertextSize)+1))
+		if err != nil {
+			return err
+		}
+		plain, err := decryptFile(data, *descriptor)
+		if err != nil {
+			return err
+		}
+		if _, err = file.Write(plain); err != nil {
+			return err
+		}
+	} else if _, err := io.Copy(file, response.Body); err != nil {
 		return fmt.Errorf("save attachment: %w", err)
 	}
 	if err := file.Close(); err != nil {
@@ -208,6 +271,10 @@ func lockInbox(path string) (func(), error) {
 	if err != nil {
 		lock.Close()
 		return nil, err
+	}
+	if err := recoverReceipt(path); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("recover pending message receipt: %w", err)
 	}
 	if err := finishInboxClear(path); err != nil {
 		lock.Close()

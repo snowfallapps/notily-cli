@@ -67,6 +67,7 @@ Messaging
 Settings
   defaults     Show or change the default send recipients
   name         View or change this device's display name
+  encryption   Manage explicit device-key rotation
   hooks        Set up commands to run when messages arrive
 
 Help
@@ -102,6 +103,8 @@ func commandHelp(command string) error {
 		fmt.Println(topicHelp)
 	case "defaults":
 		fmt.Println(defaultsHelp)
+	case "encryption":
+		fmt.Println("Usage: notily encryption rotate --yes\n       notily encryption trust-rotation ENDPOINT --yes\nExplicitly rotate device keys or trust a verified rotation chain.")
 	case "doctor":
 		fmt.Println("Usage: notily doctor\nPrint a sanitized local diagnostic summary. Does not contact the server or upload data.")
 	case "status":

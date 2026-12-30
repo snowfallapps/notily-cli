@@ -12,7 +12,7 @@ import (
 var commandActions = map[string][]string{
 	"login": nil, "status": nil, "logout": nil,
 	"autostart": {"enable"},
-	"send":      nil, "help": nil, "doctor": nil,
+	"send":      nil, "help": nil, "doctor": nil, "encryption": {"rotate", "trust-rotation"},
 	"endpoints": {"list"}, "topics": {"list", "subscribe", "unsubscribe"},
 	"messages": {"list", "show", "follow", "download", "retry", "clear"}, "logs": {"show", "clear"},
 	"defaults": {"set"},
