@@ -92,6 +92,9 @@ cancel the prompt with Ctrl+C and keep using Notily for the current boot. Run
 at its installed path so the startup service can find it. If you use a temporary
 `go run` build, run `notily login` again after reboot to start receiving.
 The receiver reconnects using the saved session after a dropped connection.
+If the CLI is online when the server routes a message, it receives it normally.
+An offline failure stays failed across reconnects. Only an explicit sender
+retry can redeliver it.
 You can still send while disconnected. Use **Pause messaging** in the Web
 Console to pause both sending and receiving.
 Find recipients by name or ID. The endpoint list shows the type and status of
@@ -170,6 +173,8 @@ For example, `✅ 2/2 Delivered`, `⚠ 2/3 Delivered · 1 Failed`, or
 Page 1 contains the newest matches. Within each page, the newest message
 appears at the bottom, with a divider between messages.
 `messages clear --yes` clears local history and its stored attachments.
+Followers continue with new messages. Clearing discards queued hook events.
+A hook command already running may finish.
 
 Received attachments appear in history with a download URL. Run
 `notily messages download URL FILE` to save a file on demand. The CLI uses
@@ -201,7 +206,8 @@ editing there. `notily hooks path` prints only the absolute path to `hooks.json`
   "message.received": {
     "allowed_from": ["11111111-1111-4111-8111-111111111111"],
     "command": ["/absolute/path/to/your-handler", "{{message.text}}"],
-    "timeout_seconds": 30
+    "timeout_seconds": 30,
+    "concurrency": 3
   }
 }
 ```
@@ -220,11 +226,20 @@ online, execution happens in the background. The CLI reads saved hook edits
 before processing the next message. Invalid edits are logged and the last
 valid settings remain active. Removing the configuration disables the hook.
 
-The first activation starts with new messages. Later starts resume from the
-last processed event. An interrupted handler can be called again, so use
-`from` and `message_id` together to make external actions idempotent.
-Handler exit failures are recorded and processing continues to the next
-message. The message delivery receipt remains independent of the handler result.
+Hooks run only for new messages on the current connection after the CLI saves
+the message and writes its acknowledgement. Disconnecting discards waiting
+commands. A command already running may finish. Restarting, reconnecting, and
+reading history never replay commands. Only an explicit sender retry can
+redeliver a failed message. Deduplicate external actions by `from` and
+`message_id`.
+
+The receiver runs up to three commands concurrently by default. Set
+`concurrency` to an integer from 1 to 32; use `1` for sequential execution.
+An edit applies when the dispatcher admits the next command; running commands
+keep their existing settings and finish independently. If 32 events are waiting,
+it logs a hook failure for the next event and continues receiving messages. Handler exit
+failures are logged and never retried automatically. A delivery receipt confirms
+message storage independently of the handler result.
 
 Topic subscriptions belong to the signed-in Endpoint. `topic list` marks its
 subscribed topics:

@@ -182,21 +182,24 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 	if err := inbox.Chmod(0o600); err != nil {
 		return err
 	}
-	hook, err := openMessageHook(profilePath, client.ID)
-	if err == nil {
-		defer hook.source.Close()
-		err = hook.reload(inbox)
-	}
-	if err != nil {
-		_ = recordHookResult(inbox, hookResult{
-			Type: "hook.failed", Error: "configure message hook: " + err.Error(), HandledAt: time.Now().UTC(),
-		})
-		hook = nil
-	}
-
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
 
+	events := newLiveHookQueue()
+	done := make(chan struct{})
+	hook := messageHook{configPath: hookConfigPath(profilePath)}
+	go func() {
+		defer close(done)
+		if err := hook.run(ctx, inbox, events.events); err != nil && ctx.Err() == nil {
+			_ = recordHookResult(inbox, hookResult{
+				Type: "hook.failed", Error: err.Error(), HandledAt: time.Now().UTC(),
+			})
+		}
+	}()
+	defer func() {
+		cancel()
+		<-done
+	}()
 	var receiving atomic.Bool
 	go servePresenceControl(listener, client.ID, &receiving, cancel)
 	if reportReady {
@@ -206,25 +209,9 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 		_ = os.Stdout.Close()
 	}
 
-	if hook != nil {
-		done := make(chan struct{})
-		go func() {
-			defer close(done)
-			if err := hook.run(ctx, inbox); err != nil && ctx.Err() == nil {
-				_ = recordHookResult(inbox, hookResult{
-					Type: "hook.failed", Error: err.Error(), HandledAt: time.Now().UTC(),
-				})
-			}
-		}()
-		defer func() {
-			cancel()
-			<-done
-		}()
-	}
-
 	delay := time.Second
 	for {
-		connected, err := receiveMessages(ctx, client, profilePath, inbox, &receiving)
+		connected, err := receiveMessages(ctx, client, profilePath, inbox, &receiving, events)
 		if err != nil {
 			return err
 		}
@@ -243,7 +230,7 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 	}
 }
 
-func receiveMessages(ctx context.Context, client profile, profilePath string, inbox *os.File, receiving *atomic.Bool) (connected bool, err error) {
+func receiveMessages(ctx context.Context, client profile, profilePath string, inbox *os.File, receiving *atomic.Bool, events *liveHookQueue) (connected bool, err error) {
 	device, err := openReadyPresence(ctx, client, "device")
 	if err != nil {
 		if errors.Is(err, errUnauthorized) {
@@ -264,8 +251,16 @@ func receiveMessages(ctx context.Context, client profile, profilePath string, in
 	defer workspace.CloseNow()
 	receiving.Store(true)
 	defer receiving.Store(false)
-	go clearDeletedHistory(ctx, client, profilePath)
-	return true, receiveWorkspaceMessages(ctx, workspace, inbox, client.Server)
+	// Only queued events are scoped to the connection. A command that has
+	// started can finish independently of a transient network disconnect.
+	liveCtx, disconnect := context.WithCancel(ctx)
+	defer func() {
+		disconnect()
+		events.discardWaiting()
+	}()
+	go clearDeletedHistory(liveCtx, client, profilePath)
+	err = receiveWorkspaceMessages(liveCtx, workspace, inbox, client.Server, events)
+	return true, err
 }
 
 func openReadyPresence(ctx context.Context, client profile, mode string) (*websocket.Conn, error) {
@@ -287,7 +282,7 @@ func openReadyPresence(ctx context.Context, client profile, mode string) (*webso
 	return conn, nil
 }
 
-func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *os.File, serverOrigin string) error {
+func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *os.File, serverOrigin string, events *liveHookQueue) error {
 	encoder := json.NewEncoder(inbox)
 	for {
 		var message frame
@@ -317,7 +312,10 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 				event.Attachment.URL = ""
 			}
 		}
-		err = encoder.Encode(event)
+		generation, err := inboxGeneration(inbox.Name())
+		if err == nil {
+			err = encoder.Encode(event)
+		}
 		if err == nil {
 			err = inbox.Sync()
 		}
@@ -327,6 +325,15 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 		}
 		if err := write(ctx, conn, ack); err != nil {
 			return nil
+		}
+		if ctx.Err() != nil {
+			return nil
+		}
+		if !events.offer(liveHookEvent{event: event, generation: generation, disconnected: ctx.Done()}) {
+			// Never let a slow command delay receipt of the next message.
+			_ = recordLiveHookResult(inbox, generation, hookResult{
+				Type: "hook.failed", ID: event.ID, From: event.From, Error: "hook queue full", HandledAt: time.Now().UTC(),
+			})
 		}
 	}
 }

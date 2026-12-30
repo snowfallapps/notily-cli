@@ -209,5 +209,9 @@ func lockInbox(path string) (func(), error) {
 		lock.Close()
 		return nil, err
 	}
+	if err := finishInboxClear(path); err != nil {
+		lock.Close()
+		return nil, fmt.Errorf("finish clearing local inbox: %w", err)
+	}
 	return func() { _ = lock.Close() }, nil
 }

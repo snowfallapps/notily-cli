@@ -21,8 +21,8 @@ Set up commands that run automatically when messages arrive.
 
 const hooksTemplate = `{
   // Supported events
-  // message.received runs once for each incoming direct message. If the Web
-  // sends two messages, the same command runs twice with different values.
+  // message.received runs only for live messages from allowed senders.
+  // Restarting or reconnecting never replays history or retries commands.
   // This version supports one message.received block and one command per block.
   //
   // To enable the example below, remove the // markers from the
@@ -32,13 +32,15 @@ const hooksTemplate = `{
   // "message.received": {
   //   "allowed_from": ["11111111-1111-4111-8111-111111111111"],
   //   "command": ["/opt/myapp/handler", "{{message.text}}"],
-  //   "timeout_seconds": 30
+  //   "timeout_seconds": 30,
+  //   "concurrency": 3
   // }
   //
   // Configuration fields
   // allowed_from (required, array of ID strings): Sender endpoints allowed to trigger the command.
   // command (required, array of strings): Absolute executable path, then one string per argument.
   // timeout_seconds (optional, integer): Time limit in seconds, from 1 to 3600. Default: 30.
+  // concurrency (optional, integer): Simultaneous commands, from 1 to 32. Default: 3. Use 1 for ordered execution.
   //
   // Message values in command arguments
   // {{message.text}} is the only supported placeholder. It inserts the compatibility text from the message.

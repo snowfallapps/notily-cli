@@ -245,14 +245,8 @@ func retryMessage(ctx context.Context, client profile, settingsPath string, orig
 		return unconfirmedSendError("retry", result.ID, "", nil)
 	}
 	result.To = []localDelivery{delivery}
-	for index, current := range original.To {
-		if current.ID == to && len(delivery.Attempts) >= len(current.Attempts) {
-			original.To[index] = delivery
-			if err := saveSentMessage(settingsPath, original); err != nil {
-				fmt.Fprintln(os.Stderr, "Retry finished, but local history could not be updated:", err)
-			}
-			break
-		}
+	if err := mergeSentReceipts(settingsPath, client.ID, &original, result.To); err != nil {
+		fmt.Fprintln(os.Stderr, "Retry finished, but local history could not be updated:", err)
 	}
 	if err := printMessageResult(result, jsonOutput, true); err != nil {
 		return err
