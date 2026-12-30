@@ -1,0 +1,13 @@
+/bin/
+/notily
+/cli
+/dist/
+.DS_Store
+.env
+.env.*
+*.pem
+*.p8
+*.p12
+*.key
+endpoint.json
+hooks.json

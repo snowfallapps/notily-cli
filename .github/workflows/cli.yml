@@ -1,0 +1,26 @@
+name: CLI CI
+on:
+  push:
+    branches: [develop]
+permissions:
+  contents: read
+jobs:
+  test:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-go@v5
+        with:
+          go-version-file: go.mod
+      - run: go test ./...
+      - name: Check release script
+        run: |
+          bash -n scripts/release.sh
+          bash scripts/release-test.sh
+      - name: Cross-build all release platforms
+        run: |
+          for os in darwin linux; do
+            for arch in arm64 amd64; do
+              CGO_ENABLED=0 GOOS="$os" GOARCH="$arch" go build -trimpath -o "$RUNNER_TEMP/notily-$os-$arch" .
+            done
+          done

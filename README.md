@@ -1,0 +1,236 @@
+# Notily CLI
+
+Send and receive notifications from your terminal using [Notily](https://www.notily.app/).
+Works with the Notily Web Console and mobile app on the same account.
+
+The same Go client runs on macOS and Linux. Run `notily login`, open the
+printed link on a computer or phone. Sign in to Notily in the browser if
+prompted, then authorize the displayed endpoint and account. No code needs
+to be entered manually. On sign-in, the CLI prints the Endpoint name and ID
+returned by the server, including any existing custom name.
+
+```sh
+make dev ARGS=login
+make build
+./notily --version
+./notily help
+./notily login
+./notily status
+./notily endpoints list
+```
+
+Use `make dev ARGS=login` to run the current source during development, or
+`make build` to update the `./notily` binary. Running `make dev` without `ARGS`
+shows command help.
+
+Local builds report `notily dev`. Set the version when building release binaries,
+for example `go build -ldflags '-X main.version=1.0.0' -o notily .`.
+
+### Installation and releases
+
+Notily CLI releases are independent of Web and Server deployments. The
+maintainer workflow is documented in [Release workflow](docs/release.md).
+After the first public release, download the macOS or Linux binary for
+your architecture from [GitHub Releases](https://github.com/snowfallapps/notily-cli/releases)
+or use the official Homebrew tap:
+
+```sh
+brew install --cask snowfallapps/tap/notily
+notily --version
+notily login
+```
+
+Upgrade with `brew update && brew upgrade --cask snowfallapps/tap/notily`.
+The tap and download links become available with the first public release.
+No Node.js runtime or npm package is needed.
+
+Licensed under the [MIT License](LICENSE). See [Security](SECURITY.md) for private vulnerability reports.
+
+Run `notily help` for a quick start and command list. Use `notily topics help`
+for a command group, or `notily topics list --help` for one action. You can
+also write `notily help topics list`. Help is available before signing in.
+
+Use the Web Console to add or verify integrations and manage endpoint access.
+CLI sign-in binds the current device. CLI commands use that device identity
+to read recipient choices, send, receive, and configure local behavior.
+
+For standalone Linux builds, set `CGO_ENABLED=0 GOOS=linux` and
+`GOARCH=amd64` or `GOARCH=arm64` to match the target machine.
+
+The Mac CLI derives an application-specific binding from the Mac hardware
+identifier. Linux derives its binding from the operating system's machine ID.
+Reinstalling the CLI and signing in to the same account reuses the Endpoint
+ID if the machine identity is unchanged. The CLI sends a derived identifier
+to the service and the server binds it only after account authentication.
+
+The default server address is `https://api.notily.app`. To select another
+backend, use `login --server URL`. For local development, run
+`notily login --server http://127.0.0.1:8080`. Use
+`login --name NAME` to override the default endpoint name at first registration.
+You can approve a remote device from another computer or phone when the
+printed Web URL is reachable from that browser.
+The default includes the device type, the CLI client type, and the computer
+name, for example `Mac · CLI · Studio`.
+
+Use `notily name show` to view the device name, `notily name edit` to change it
+interactively, or `notily name set "Build server"` in a script. The name is
+stored with the Endpoint and its ID stays the same. These self-rename
+commands remain in the demo until renaming moves to the Web Console. Settings
+commands use the same object-and-action pattern, such as `notily hooks edit`.
+
+The CLI stores the session token in its user configuration directory with
+owner-only permissions. Set `NOTILY_CLI_CONFIG` to use a different profile
+file. New sessions last 90 days. Run `notily login` after expiry or
+`notily login --force-reauth` to authorize again before expiry. `notily logout`
+revokes the session and preserves the device binding.
+
+`login` starts the background receiver for the current boot. On macOS and
+Linux with systemd, it then sets up automatic startup if needed, including when
+reusing a saved login. Setup may request administrator approval. You can
+cancel the prompt with Ctrl+C and keep using Notily for the current boot. Run
+`notily autostart enable` again whenever you want to enable it. Keep the binary
+at its installed path so the startup service can find it. If you use a temporary
+`go run` build, run `notily login` again after reboot to start receiving.
+The receiver reconnects using the saved session after a dropped connection.
+You can still send while disconnected. Use **Pause messaging** in the Web
+Console to pause both sending and receiving.
+Find recipients by name or ID. The endpoint list shows the type and status of
+each endpoint and marks your CLI as `this device`. Use another endpoint's name
+or ID to send directly, or choose a topic to publish to.
+
+```sh
+./notily endpoints list
+./notily topics list
+./notily send "Build complete" --to "My iPhone"
+./notily send "Build complete" --topic deployments
+```
+
+`endpoints list`, `topics list`, `messages list`, and `logs show` default to
+page 1 with 10 rows. Use `--page 2 --limit 20` to read rows 21–40.
+Message filters apply before paging. `messages follow` keeps streaming new messages.
+
+Save default recipients to send without repeating the routing options:
+
+```sh
+./notily defaults set --to "Build server,My iPhone"
+./notily defaults
+./notily send "Build complete"
+./notily send "Build complete" "Version 1.2.0 is ready."
+./notily send "Build complete" --to "My email,Ops webhook"
+./notily send --title "Build complete" --content "Version 1.2.0 is ready." --to "My iPhone" --topic deployments
+```
+
+The CLI prompts for recipients in an interactive terminal when no default is
+saved. Scripts must pass `--to` or `--topic`, or configure a default.
+Run `notily messages follow` to watch messages arrive in the terminal.
+
+The first positional argument is the title. The second is the optional body.
+You can also use `--title` and `--content`, or pipe the body through stdin.
+For a content-only message, the title defaults to the sending endpoint name.
+Put `--` before a positional title that starts with a hyphen. Pass recipient
+names or IDs as a comma-separated list, or repeat `--to`. Repeat `--topic`
+for multiple topics by name or ID. Combine the flags in one send to publish
+to topics and address endpoints directly. The server deduplicates recipients.
+
+Email and Webhook are receive-only Endpoints. Register and verify them in the
+Web Console before using them as recipients. The CLI uses the same `--to`
+syntax for these recipients as it does for devices. A Direct send returns a
+result for each recipient. Send v1 uses exit codes 0 for all accepted, 1
+for a partial failure, 2 for all recipients failed, and 3 for rejection or an
+unknown result. Its `--idempotency-key` option lets scripts safely retry the
+same send. Use `--correlation-id` and `--reply-to` to associate related sends.
+
+Use `notily topics subscribe NAME_OR_ID` and
+`notily topics unsubscribe NAME_OR_ID` to update subscriptions for the
+current device. `notily topics list` shows which topics it follows.
+Use `notily send --topic NAME_OR_ID` to send to a topic, and
+`notily defaults set --topic NAME_OR_ID` to save it as your default destination.
+
+Use `notily send "Build complete" --attach build.log` to send one file.
+Received files are stored next to the inbox. `notily messages list` and
+incoming JSON events show their paths.
+
+```sh
+notily messages list --direction sent
+notily messages show MESSAGE_ID --json
+notily messages retry MESSAGE_ID --to ENDPOINT_ID
+notily messages follow
+```
+
+`send`, `messages show MESSAGE_ID`, and `messages retry` support `--json`.
+`show` checks the latest delivery results on the server. `retry` redelivers
+the local original message to one eligible failed Endpoint within 24 hours.
+`follow` streams new incoming messages as JSON Lines.
+
+Human-readable send results use the same delivery counts as the Web Console.
+For example, `✅ 2/2 Delivered`, `⚠ 2/3 Delivered · 1 Failed`, or
+`✗ 0/3 Delivered · 3 Failed`. `Sending` means dispatch is in progress.
+`Awaiting recipient` means delivery is waiting on the receiving endpoint.
+`messages list` shows the title, route, local time, and message ID.
+Page 1 contains the newest matches. Within each page, the newest message
+appears at the bottom, with a divider between messages.
+`messages clear --yes` clears local history and its stored attachments.
+
+Received attachments appear in history with a download URL. Run
+`notily messages download URL FILE` to save a file on demand. The CLI uses
+the current session to obtain a signed URL and downloads the file from R2.
+
+`notily messages follow` streams new messages as JSON Lines to another local
+process. Each `message.received` event contains `message_id`, `from`, `to`, `text`, and
+`received_at`. A consumer can use the sender and message ID as an idempotency
+key. Delivery is acknowledged after the CLI writes the local event.
+
+### Run a local handler on receipt
+
+Write the handler in any language. Point Notily to an executable and its
+arguments in `hooks.json` next to the receiver's `endpoint.json`. That
+directory is `~/Library/Application Support/notily` on macOS and
+`$XDG_CONFIG_HOME/notily` (or `~/.config/notily`) on Linux.
+
+Run `notily hooks edit` to create an annotated template on first use and open
+it in your editor. It uses `$VISUAL`, then `$EDITOR`, then `vi`. For example,
+`VISUAL=nano notily hooks edit` uses Nano in the current terminal. The file
+supports `//` line comments, and the example stays disabled until you uncomment it.
+
+`notily hooks open` opens the directory in your desktop file manager. In a
+terminal-only SSH session, it prints the remote directory and the command for
+editing there. `notily hooks path` prints only the absolute path to `hooks.json`.
+
+```json
+{
+  "message.received": {
+    "allowed_from": ["11111111-1111-4111-8111-111111111111"],
+    "command": ["/absolute/path/to/your-handler", "{{message.text}}"],
+    "timeout_seconds": 30
+  }
+}
+```
+
+Use the sending endpoint IDs in `allowed_from`. In `command` arguments,
+`{{message.text}}` expands to the compatibility text, including any explicit
+title. A standalone placeholder passes the text as a single argument. The
+full `message.received` JSON event is available on stdin, including the
+structured title and body, sender and workspace metadata, and optional
+`correlation_id` and `reply_to` fields. If the event has an attachment,
+`attachment` contains `name`, `size`, `media_type`, and `url`. A handler can
+pass `attachment.url` to `notily messages download` when it needs the file.
+The handler's
+exit code records success or failure in the event log. With the receiver
+online, execution happens in the background. The CLI reads saved hook edits
+before processing the next message. Invalid edits are logged and the last
+valid settings remain active. Removing the configuration disables the hook.
+
+The first activation starts with new messages. Later starts resume from the
+last processed event. An interrupted handler can be called again, so use
+`from` and `message_id` together to make external actions idempotent.
+Handler exit failures are recorded and processing continues to the next
+message. The message delivery receipt remains independent of the handler result.
+
+Topic subscriptions belong to the signed-in Endpoint. `topic list` marks its
+subscribed topics:
+
+```sh
+./notily topics subscribe deployments
+./notily topics list
+./notily topics unsubscribe deployments
+```
