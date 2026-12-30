@@ -272,8 +272,7 @@ Notily creates independent encryption and signing keys for this authorized devic
 Device-to-device messages are encrypted before submission, and signatures are
 verified before acknowledgement or Hook execution. First-time device trust is
 based on the authenticated directory; unexpected changes to known device keys
-stop delivery. Keep the local device keys safe; losing them does not automatically
-restore access to previously encrypted files.
+stop delivery. Keep local device keys safe: they protect device message text and cannot be recovered from the server. Shared Library attachments are encrypted at rest with service-managed per-file keys; the service can read these file keys, not encrypted device message text.
 
 Email and Webhook recipients require explicit server-readable authorization.
 Review the listed external destinations. For a Topic, repeat the command with

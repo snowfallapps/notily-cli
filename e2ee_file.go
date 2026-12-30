@@ -127,32 +127,31 @@ func decryptFile(data []byte, d fileDescriptor) ([]byte, error) {
 	}
 	return out, nil
 }
-func stageEncryptedFile(ctx context.Context, client profile, prep preparedMessage, file *messageFile) (*fileDescriptor, []e2eeIdentity, error) {
+func stageEncryptedFile(ctx context.Context, client profile, prep preparedMessage, file *messageFile) (*fileDescriptor, error) {
 	if file == nil {
-		return nil, nil, nil
+		return nil, nil
 	}
 	var stage struct {
-		FileID   string         `json:"file_id"`
-		CipherID string         `json:"cipher_id"`
-		Devices  []e2eeIdentity `json:"devices"`
+		FileID   string `json:"file_id"`
+		CipherID string `json:"cipher_id"`
 	}
-	if err := request(ctx, client, "POST", "/api/v1/e2ee/files/prepare", map[string]any{"workspace": prep.Workspace, "purpose": "message", "prepare_id": prep.ID}, &stage); err != nil {
-		return nil, nil, err
+	if err := request(ctx, client, "POST", "/api/v1/e2ee/files/prepare", map[string]any{"workspace": prep.Workspace, "purpose": "message", "prepare_id": prep.ID, "storage": "shared"}, &stage); err != nil {
+		return nil, err
 	}
 	if !endpointUUID.MatchString(stage.FileID) || !endpointUUID.MatchString(stage.CipherID) {
-		return nil, nil, errors.New("invalid encrypted file stage")
+		return nil, errors.New("invalid encrypted file stage")
 	}
 	key := make([]byte, 32)
 	salt := make([]byte, 16)
 	if _, err := rand.Read(key); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	if _, err := rand.Read(salt); err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	encrypted, err := encryptFile(file.Data, key, salt, stage.CipherID)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	mediaType := file.MediaType
 	if mediaType == "" {
@@ -162,11 +161,11 @@ func stageEncryptedFile(ctx context.Context, client profile, prep preparedMessag
 	path := "/api/v1/e2ee/files/" + stage.FileID
 	response, err := doRequestBody(ctx, client, "PUT", inWorkspace(path+"/ciphertext", prep.Workspace), bytes.NewReader(encrypted), "application/octet-stream", "", 4*time.Minute)
 	if err != nil {
-		return nil, nil, err
+		return nil, err
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return nil, nil, readRequestError(response)
+		return nil, readRequestError(response)
 	}
 	var result struct {
 		FileID   string `json:"file_id"`
@@ -175,9 +174,9 @@ func stageEncryptedFile(ctx context.Context, client profile, prep preparedMessag
 		Hash     string `json:"sha256"`
 	}
 	if json.NewDecoder(io.LimitReader(response.Body, 1<<20)).Decode(&result) != nil || result.FileID != d.FileID || result.CipherID != d.CipherID || result.Size != d.CiphertextSize || result.Hash != d.SHA256 {
-		return nil, nil, errors.New("encrypted file storage verification failed")
+		return nil, errors.New("encrypted file storage verification failed")
 	}
-	return d, stage.Devices, nil
+	return d, nil
 }
 
 func uploadExternalFile(ctx context.Context, client profile, path string, data []byte, mediaType, disposition string) error {

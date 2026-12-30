@@ -30,7 +30,6 @@ type preparedMessage struct {
 	To             []preparedRecipient `json:"to"`
 }
 type encryptedSend struct {
-	Grants     map[string]string `json:"grants,omitempty"`
 	FileID     string            `json:"file_id,omitempty"`
 	Descriptor *fileDescriptor   `json:"-"`
 	PrepareID  string            `json:"prepare_id"`
@@ -123,30 +122,15 @@ func prepareEncryptedSend(ctx context.Context, client profile, path string, inpu
 		return input, fmt.Errorf("external recipients can read message contents; confirm with --allow-server-readable=%s", scope)
 	}
 	output.ExternalScope = scope
-	descriptor, devices, err := stageEncryptedFile(ctx, client, prep, file)
+	descriptor, err := stageEncryptedFile(ctx, client, prep, file)
 	if err != nil {
 		return input, err
 	}
 	if descriptor != nil {
 		output.E2EE.FileID = descriptor.FileID
 		output.E2EE.Descriptor = descriptor
-		output.E2EE.Grants = map[string]string{}
-		for _, dev := range devices {
-			if err := pinIdentity(path, client, prep.Workspace, dev); err != nil {
-				return input, err
-			}
-			grant := map[string]any{"v": 1, "purpose": "file_grant", "workspace_id": prep.Workspace, "issuer": client.ID, "recipient": dev.EndpointID, "issuer_signing_kid": id.SigningKid, "recipient_encryption_kid": dev.EncryptionKid, "file": descriptor}
-			compact, err := sealJOSE(p, id.SigningKid, "notily-e2ee-file-grant+jws", grant, dev)
-			if err != nil {
-				return input, err
-			}
-			if _, ok := output.E2EE.Grants[dev.EndpointID]; ok {
-				return input, errors.New("duplicate file grant recipient")
-			}
-			output.E2EE.Grants[dev.EndpointID] = compact
-		}
-		if output.E2EE.Grants[client.ID] == "" {
-			return input, errors.New("sender file grant unavailable")
+		if err := request(ctx, client, "PUT", inWorkspace("/api/v1/e2ee/files/"+descriptor.FileID+"/descriptor", prep.Workspace), descriptor, nil); err != nil {
+			return input, err
 		}
 
 	}
