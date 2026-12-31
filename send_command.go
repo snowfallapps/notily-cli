@@ -145,7 +145,9 @@ func runSend(ctx context.Context, client profile, settingsPath string, args []st
 		}
 		*content = positional[1]
 	} else if !set["content"] && !term.IsTerminal(int(os.Stdin.Fd())) {
-		data, err := io.ReadAll(io.LimitReader(os.Stdin, maxContentCharacters*utf8.UTFMax+1))
+		data, err := readInput(ctx, func() ([]byte, error) {
+			return io.ReadAll(io.LimitReader(os.Stdin, maxContentCharacters*utf8.UTFMax+1))
+		})
 		if err != nil {
 			return fmt.Errorf("read message content: %w", err)
 		}
@@ -204,6 +206,9 @@ func runSend(ctx context.Context, client profile, settingsPath string, args []st
 				targetLabels = append(targetLabels, ref.Name)
 			}
 		}
+	}
+	if err := ctx.Err(); err != nil {
+		return errInputCanceled
 	}
 	var file *messageFile
 	if set["attach"] {
@@ -374,9 +379,12 @@ func chooseRecipients(ctx context.Context, client profile, workspace namedRef, s
 	}
 	reader := bufio.NewReader(os.Stdin)
 	fmt.Fprint(os.Stderr, "Enter recipient numbers separated by commas: ")
-	line, err := reader.ReadString('\n')
+	line, err := readPromptLine(ctx, reader)
 	if err != nil {
 		return destination{}, err
+	}
+	if strings.TrimSpace(line) == "" {
+		return destination{}, errInputCanceled
 	}
 	target := destination{Kind: "endpoint"}
 	seen := make(map[int]bool)
@@ -391,9 +399,12 @@ func chooseRecipients(ctx context.Context, client profile, workspace namedRef, s
 		}
 	}
 	fmt.Fprint(os.Stderr, "Save these recipients as the default? [y/N] ")
-	answer, err := reader.ReadString('\n')
+	answer, err := readPromptLine(ctx, reader)
 	if err != nil {
 		return destination{}, err
+	}
+	if err := ctx.Err(); err != nil {
+		return destination{}, errInputCanceled
 	}
 	switch strings.ToLower(strings.TrimSpace(answer)) {
 	case "y", "yes":

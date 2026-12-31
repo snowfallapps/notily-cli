@@ -13,6 +13,10 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
+      - name: Check interactive cancellation
+        run: |
+          go build -o "$RUNNER_TEMP/notily-interactive" .
+          python3 scripts/interactive-test.py "$RUNNER_TEMP/notily-interactive"
       - name: Check release script
         run: |
           bash -n scripts/release.sh
