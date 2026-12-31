@@ -770,6 +770,8 @@ func deliveryReason(code string) string {
 		return "enter a valid title or message body"
 	case "invalid_recipient":
 		return "invalid recipient name or ID"
+	case "ambiguous_recipient":
+		return "multiple Endpoints match the name; use an Endpoint ID from `notily endpoints list`"
 	case "recipient_not_found":
 		return "the recipient could not be found"
 	case "recipient_unavailable":
