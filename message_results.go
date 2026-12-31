@@ -73,15 +73,9 @@ func printMessageResult(result messageResult, jsonOutput, details bool) error {
 	}
 	fmt.Printf("Message: %s\n", result.ID)
 	fmt.Println(deliveryFeedback(result.To, result.CreatedAt))
-	if protection := protectionLabel(result.Encryption); protection != "" {
-		fmt.Println("Protection: " + protection)
-	}
 	for _, target := range result.To {
 		label := deliveryLabel(target, result.CreatedAt)
 		name := terminalText(target.Name)
-		if protection := protectionLabel(target.Encryption); protection != "" {
-			label += " · " + protection
-		}
 		if details {
 			name += " (" + target.ID + ")"
 			at := target.DeliveredAt
@@ -302,17 +296,4 @@ func retryRecipient(result messageResult, endpointID string) (localDelivery, err
 		return target, fmt.Errorf("cannot retry delivery to %q: %s", terminalText(target.Name), deliveryReason(reason))
 	}
 	return target, nil
-}
-
-func protectionLabel(value string) string {
-	switch value {
-	case "e2ee":
-		return "End-to-end encrypted"
-	case "mixed":
-		return "Mixed protection"
-	case "server_readable":
-		return "Server-readable"
-	default:
-		return ""
-	}
 }
