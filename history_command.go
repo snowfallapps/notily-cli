@@ -117,7 +117,6 @@ func deliveryLabel(item localDelivery, createdAt time.Time) string {
 }
 
 type historyRow struct {
-	encryption                string
 	id                        string
 	workspaceID, fromID, toID string
 	at                        time.Time
@@ -220,7 +219,7 @@ func collectHistory(inbox, settingsPath string) ([]historyRow, error) {
 				at = *item.CreatedAt
 			}
 			rows = append(rows, historyRow{id: item.ID, at: at, workspaceID: item.WorkspaceID, fromID: item.From, toID: item.To,
-				encryption: item.Encryption, from: from, to: to, title: title, content: item.Content, attachment: item.Attachment, attachmentPath: item.AttachmentPath, topics: item.Topics})
+				from: from, to: to, title: title, content: item.Content, attachment: item.Attachment, attachmentPath: item.AttachmentPath, topics: item.Topics})
 		}
 		if err := scanner.Err(); err != nil {
 			return nil, err
@@ -246,7 +245,7 @@ func collectHistory(inbox, settingsPath string) ([]historyRow, error) {
 			return nil, err
 		}
 		rows = append(rows, historyRow{id: item.ID, at: item.CreatedAt, workspaceID: item.Workspace.ID, fromID: item.From.ID, from: item.From.Name,
-			encryption: item.Encryption, to: strings.Join(item.Targets, ", "), title: item.Title, content: item.Content, sent: &item, attachment: item.Attachment})
+			to: strings.Join(item.Targets, ", "), title: item.Title, content: item.Content, sent: &item, attachment: item.Attachment})
 	}
 	sort.SliceStable(rows, func(i, j int) bool { return rows[i].at.After(rows[j].at) })
 	return rows, nil
@@ -342,9 +341,6 @@ func bracketHistoryName(name string) string {
 func printHistoryRow(row historyRow, states map[historyRef]historyState, client profile) {
 	currentEndpointID := client.ID
 	fmt.Printf("Title: %s\n", terminalText(row.title))
-	if label := protectionLabel(row.encryption); label != "" {
-		fmt.Println("Protection: " + label)
-	}
 	if row.content != "" {
 		fmt.Printf("Content: %s\n", terminalText(row.content))
 	}

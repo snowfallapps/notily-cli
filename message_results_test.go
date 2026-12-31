@@ -2,6 +2,9 @@ package main
 
 import (
 	"context"
+	"encoding/json"
+	"os"
+	"path/filepath"
 	"strings"
 	"testing"
 	"time"
@@ -58,5 +61,90 @@ func TestSpecificDeliveryReasons(t *testing.T) {
 		if got := deliveryReason(code); got != reason {
 			t.Errorf("%s: got %q, want %q", code, got, reason)
 		}
+	}
+}
+
+func captureReceiptOutput(t *testing.T, run func() error) (string, string) {
+	t.Helper()
+	dir := t.TempDir()
+	out, err := os.Create(filepath.Join(dir, "stdout"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer out.Close()
+	errs, err := os.Create(filepath.Join(dir, "stderr"))
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer errs.Close()
+	oldOut, oldErr := os.Stdout, os.Stderr
+	os.Stdout, os.Stderr = out, errs
+	defer func() { os.Stdout, os.Stderr = oldOut, oldErr }()
+	if err := run(); err != nil {
+		t.Fatal(err)
+	}
+	stdout, err := os.ReadFile(out.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	stderr, err := os.ReadFile(errs.Name())
+	if err != nil {
+		t.Fatal(err)
+	}
+	return string(stdout), string(stderr)
+}
+
+func TestMessageReceiptHidesRoutineProtectionButKeepsJSON(t *testing.T) {
+	result := messageResult{ID: "message", Encryption: "mixed", CreatedAt: time.Now(),
+		To: []localDelivery{
+			{Encryption: "e2ee", endpointRef: endpointRef{namedRef: namedRef{ID: "device", Name: "My iPhone"}, Kind: "mobile"}, Status: "accepted"},
+			{Encryption: "server_readable", endpointRef: endpointRef{namedRef: namedRef{ID: "mail", Name: "Email"}, Kind: "email"}, Status: "failed", Code: "smtp_550", Retryable: true},
+		},
+	}
+	for _, details := range []bool{false, true} {
+		stdout, stderr := captureReceiptOutput(t, func() error {
+			return printMessageResult(result, false, details)
+		})
+		wantOut := "Message: message\n⚠ 1 Failed · 1 Pending\nMy iPhone: Awaiting recipient\n"
+		wantErr := "Email: Failed · Mail server rejected the message (SMTP 550)\n"
+		if details {
+			wantOut = strings.Replace(wantOut, "My iPhone:", "My iPhone (device):", 1)
+			wantErr = "Email (mail): Failed · Can retry · Mail server rejected the message (SMTP 550)\n"
+		}
+		if stdout != wantOut || stderr != wantErr {
+			t.Fatalf("details %t: stdout=%q stderr=%q, want %q / %q", details, stdout, stderr, wantOut, wantErr)
+		}
+	}
+	stdout, stderr := captureReceiptOutput(t, func() error {
+		return printMessageResult(result, true, true)
+	})
+	var got messageResult
+	if err := json.Unmarshal([]byte(stdout), &got); err != nil {
+		t.Fatal(err)
+	}
+	if stderr != "" || got.Encryption != "mixed" || len(got.To) != 2 || got.To[0].Encryption != "e2ee" || got.To[1].Encryption != "server_readable" || got.To[0].DeliveryState != "awaiting_recipient" || got.To[1].DeliveryState != "failed" {
+		t.Fatalf("machine receipt lost fields: %+v / %q", got, stderr)
+	}
+}
+
+func TestHistoryReceiptOnlyShowsMessageAndDelivery(t *testing.T) {
+	at := time.Date(2026, 1, 1, 12, 0, 0, 0, time.Local)
+	row := historyRow{id: "message", title: "Hello", content: "World", from: "Sender", to: "Recipient", at: at}
+	received, stderr := captureReceiptOutput(t, func() error {
+		printHistoryRow(row, nil, profile{})
+		return nil
+	})
+	want := "Title: Hello\nContent: World\n[Sender] → [Recipient]\nReceived at Jan 1, 2026 12:00:00 PM\nMessage: message\n\n"
+	if received != want || stderr != "" {
+		t.Fatalf("history: %q / %q", received, stderr)
+	}
+	row.sent = &sentMessage{Encryption: "e2ee", Targets: []string{"Recipient"}, To: []localDelivery{{Status: "delivered", Encryption: "e2ee"}}}
+	sent, stderr := captureReceiptOutput(t, func() error {
+		printHistoryRow(row, nil, profile{})
+		return nil
+	})
+	want = strings.Replace(want, "Received at Jan 1, 2026 12:00:00 PM", "Sent at Jan 1, 2026 12:00:00 PM · ✅ 1/1 Delivered", 1)
+	if sent != want || stderr != "" {
+		t.Fatalf("history: %q / %q", sent, stderr)
 	}
 }
