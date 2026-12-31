@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/sha256"
 	"encoding/hex"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"net"
@@ -136,7 +137,7 @@ func controlPresence(ctx context.Context, profilePath, action string) (string, e
 	return strings.TrimSpace(string(response)), nil
 }
 
-func runPresence(ctx context.Context, profilePath string, reportReady bool) error {
+func runPresence(ctx context.Context, profilePath string, reportReady bool) (runErr error) {
 	client, err := loadProfile(profilePath)
 	if err != nil {
 		return err
@@ -154,6 +155,24 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 	if err := unix.Flock(int(lock.Fd()), unix.LOCK_EX|unix.LOCK_NB); err != nil {
 		return errors.New("a connection service is already starting or running")
 	}
+	health := newLocalHealth(profilePath, client)
+	serviceCtx := ctx
+	defer func() {
+		if runErr == nil || serviceCtx.Err() != nil {
+			health.update(healthStopped, "Stopped", "")
+			return
+		}
+		var fault receiverFault
+		if errors.As(runErr, &fault) {
+			if errors.Is(runErr, errUnauthorized) {
+				health.update(healthAuthRequired, "Stopped", fault.code)
+			} else {
+				health.update(healthFailed, "Stopped", fault.code)
+			}
+			return
+		}
+		health.update(healthFailed, "Stopped", "storage_failed")
+	}()
 	if info, err := os.Lstat(path); err == nil {
 		if info.Mode()&os.ModeSocket == 0 {
 			return errors.New("connection control path is not a socket")
@@ -186,15 +205,9 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 
 	events := newLiveHookQueue()
 	done := make(chan struct{})
-	hook := messageHook{configPath: hookConfigPath(profilePath)}
-	go func() {
-		defer close(done)
-		if err := hook.run(ctx, inbox, events.events); err != nil && ctx.Err() == nil {
-			_ = recordHookResult(inbox, hookResult{
-				Type: "hook.failed", Error: err.Error(), HandledAt: time.Now().UTC(),
-			})
-		}
-	}()
+	hook := messageHook{configPath: hookConfigPath(profilePath), health: health}
+	health.update("", "Available", "")
+	go func() { defer close(done); runDiagnosedHookWorker(ctx, inbox, &hook, events.events, health) }()
 	defer func() {
 		cancel()
 		<-done
@@ -210,9 +223,18 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 
 	delay := time.Second
 	for {
-		connected, err := receiveMessages(ctx, client, profilePath, inbox, &receiving, events)
+		connected, err := receiveMessages(ctx, client, profilePath, inbox, &receiving, events, health)
 		if err != nil {
-			return err
+			if ctx.Err() != nil {
+				return nil
+			}
+			var fault receiverFault
+			if !errors.As(err, &fault) || fault.terminal {
+				return err
+			}
+			health.update(healthReconnecting, "", fault.code)
+		} else if ctx.Err() == nil {
+			health.update(healthReconnecting, "", "connection_lost")
 		}
 		if connected {
 			delay = time.Second
@@ -229,30 +251,25 @@ func runPresence(ctx context.Context, profilePath string, reportReady bool) erro
 	}
 }
 
-func receiveMessages(ctx context.Context, client profile, profilePath string, inbox *os.File, receiving *atomic.Bool, events *liveHookQueue) (connected bool, err error) {
+func receiveMessages(ctx context.Context, client profile, profilePath string, inbox *os.File, receiving *atomic.Bool, events *liveHookQueue, health *localHealth) (connected bool, err error) {
 	p, _, err := registerE2EE(ctx, client, profilePath)
 	if err != nil {
-		return false, err
+		return false, registrationFault(ctx, err)
 	}
 	device, err := openReadyPresence(ctx, client, "device")
 	if err != nil {
-		if errors.Is(err, errUnauthorized) {
-			return false, err
-		}
-		return false, nil
+		return false, presenceFault(err)
 	}
 	defer device.CloseNow()
 	ctx = device.CloseRead(ctx)
 
 	workspace, err := openReadyPresence(ctx, client, "presence")
 	if err != nil {
-		if errors.Is(err, errUnauthorized) {
-			return false, err
-		}
-		return false, nil
+		return false, presenceFault(err)
 	}
 	defer workspace.CloseNow()
 	receiving.Store(true)
+	health.update(healthReceiving, "", "")
 	defer receiving.Store(false)
 	// Only queued events are scoped to the connection. A command that has
 	// started can finish independently of a transient network disconnect.
@@ -261,8 +278,8 @@ func receiveMessages(ctx context.Context, client profile, profilePath string, in
 		disconnect()
 		events.discardWaiting()
 	}()
-	go clearDeletedHistory(liveCtx, client, profilePath)
-	err = receiveWorkspaceMessages(liveCtx, workspace, inbox, client, profilePath, p, events)
+	go clearDeletedHistoryWithHealth(liveCtx, client, profilePath, health)
+	err = receiveWorkspaceMessages(liveCtx, workspace, inbox, client, profilePath, p, events, health)
 	return true, err
 }
 
@@ -285,11 +302,19 @@ func openReadyPresence(ctx context.Context, client profile, mode string) (*webso
 	return conn, nil
 }
 
-func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *os.File, client profile, profilePath string, p e2eePrivate, events *liveHookQueue) error {
+func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *os.File, client profile, profilePath string, p e2eePrivate, events *liveHookQueue, health *localHealth) error {
 	for {
 		var message frame
 		if err := wsjson.Read(ctx, conn, &message); err != nil {
-			return nil
+			if ctx.Err() != nil {
+				return nil
+			}
+			var syntax *json.SyntaxError
+			var kind *json.UnmarshalTypeError
+			if errors.As(err, &syntax) || errors.As(err, &kind) {
+				return receiverFault{"invalid_frame", false, err}
+			}
+			return receiverFault{"connection_lost", false, err}
 		}
 		if message.Type != "message" {
 			continue
@@ -302,12 +327,16 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 			CreatedAt: message.CreatedAt, CorrelationID: message.CorrelationID, ReplyTo: message.ReplyTo,
 		}
 		if err := authenticateEvent(ctx, client, profilePath, p, message, &event); err != nil {
+			if ctx.Err() != nil {
+				return nil
+			}
+			health.update("", "", rejectedMessageReason(err))
 			continue
 		}
 		ack := frame{Type: "ack", ID: message.ID, To: message.From}
 		unlock, err := lockInbox(inbox.Name())
 		if err != nil {
-			return fmt.Errorf("lock local inbox: %w", err)
+			return receiverFault{"storage_failed", true, fmt.Errorf("lock local inbox: %w", err)}
 		}
 		if event.Attachment == nil {
 			event.Attachment = message.Attachment
@@ -317,6 +346,7 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 				event.Attachment.URL = link.String()
 			} else {
 				event.Attachment.URL = ""
+				health.update("", "", "attachment_invalid")
 			}
 		}
 		generation, err := inboxGeneration(inbox.Name())
@@ -326,10 +356,13 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 		}
 		unlock()
 		if err != nil {
-			return fmt.Errorf("save local inbox: %w", err)
+			return receiverFault{"storage_failed", true, fmt.Errorf("save local inbox: %w", err)}
 		}
 		if err := write(ctx, conn, ack); err != nil {
-			return nil
+			if ctx.Err() != nil {
+				return nil
+			}
+			return receiverFault{"ack_unconfirmed", false, err}
 		}
 		if ctx.Err() != nil {
 			return nil
@@ -337,11 +370,17 @@ func receiveWorkspaceMessages(ctx context.Context, conn *websocket.Conn, inbox *
 		if !first {
 			continue
 		}
+		if !health.hookAvailable() {
+			continue
+		}
 		if !events.offer(liveHookEvent{event: event, generation: generation, disconnected: ctx.Done()}) {
 			// Never let a slow command delay receipt of the next message.
-			_ = recordLiveHookResult(inbox, generation, hookResult{
+			health.update("", "", "hook_queue_full")
+			if err := recordLiveHookResult(inbox, generation, hookResult{
 				Type: "hook.failed", ID: event.ID, From: event.From, Error: "hook queue full", HandledAt: time.Now().UTC(),
-			})
+			}); err != nil {
+				health.update("", "", "storage_failed")
+			}
 		}
 	}
 }
@@ -373,5 +412,26 @@ func servePresenceControl(listener *net.UnixListener, endpointID string, receivi
 			}
 		}
 		_ = conn.Close()
+	}
+}
+
+func runDiagnosedHookWorker(ctx context.Context, inbox *os.File, hook *messageHook, events <-chan liveHookEvent, health *localHealth) {
+	err := hook.run(ctx, inbox, events)
+	if ctx.Err() != nil {
+		return
+	}
+	if err == nil {
+		health.update("", "Stopped", "")
+		return
+	}
+	health.update("", "Failed", "hook_worker_failed")
+	unlock, lockErr := lockInbox(inbox.Name())
+	if lockErr != nil {
+		health.update("", "", "storage_failed")
+		return
+	}
+	defer unlock()
+	if err := recordHookResult(inbox, hookResult{Type: "hook.failed", Error: err.Error(), HandledAt: time.Now().UTC()}); err != nil {
+		health.update("", "", "storage_failed")
 	}
 }

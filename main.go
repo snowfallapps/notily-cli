@@ -82,9 +82,12 @@ func openStream(ctx context.Context, client profile, mode string) (*websocket.Co
 		}
 		if response != nil && response.StatusCode == http.StatusConflict {
 			if mode == "presence" {
-				return nil, errors.New("this endpoint is already online through another connection")
+				return nil, requestStatusError{response.StatusCode, errors.New("this endpoint is already online through another connection")}
 			}
-			return nil, errors.New("the receiving connection is unavailable")
+			return nil, requestStatusError{response.StatusCode, errors.New("the receiving connection is unavailable")}
+		}
+		if response != nil {
+			return nil, requestStatusError{response.StatusCode, fmt.Errorf("connect endpoint: %w", err)}
 		}
 		return nil, fmt.Errorf("connect endpoint: %w", err)
 	}

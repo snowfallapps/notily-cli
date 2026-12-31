@@ -47,6 +47,7 @@ func run(ctx context.Context, args []string) error {
 	if len(args) == 2 && args[0] == "__presence" {
 		if err := runPresence(ctx, args[1], true); err != nil {
 			fmt.Fprintln(os.Stdout, "error: "+err.Error())
+			return err
 		}
 		return nil
 	}
@@ -260,7 +261,7 @@ func request(ctx context.Context, client profile, method, path string, input, ou
 	}
 	defer response.Body.Close()
 	if response.StatusCode < 200 || response.StatusCode >= 300 {
-		return readRequestError(response)
+		return requestStatusError{response.StatusCode, readRequestError(response)}
 	}
 	if output == nil {
 		return nil
