@@ -1,50 +1,104 @@
 # Notily CLI
 
-Send and receive notifications from your terminal using [Notily](https://www.notily.app/).
-Works with the Notily Web Console and mobile app on the same account.
+Send and receive notifications from your terminal on macOS and Linux.
+Notily connects your scripts, servers and personal devices, so build results,
+backup alerts and other automation messages can reach the devices you choose.
+The open-source CLI is a client for the hosted [Notily](https://www.notily.app/)
+service and works with its Web Console and iOS app on the same account.
 
-The same Go client runs on macOS and Linux. Run `notily login`, open the
-printed link on a computer or phone. Sign in to Notily in the browser if
-prompted, then authorize the displayed endpoint and account. No code needs
-to be entered manually. On sign-in, the CLI prints the Endpoint name and ID
-returned by the server, including any existing custom name.
+[Website](https://www.notily.app/) · [CLI setup guide](https://docs.notily.app/endpoints/cli) · [Command reference](https://docs.notily.app/developer/cli) · [Releases](https://github.com/snowfallapps/notily-cli/releases/latest)
+
+## Install
+
+### macOS with Homebrew
+
+```sh
+brew install --cask snowfallapps/tap/notily
+notily --version
+```
+
+Upgrade with `brew update && brew upgrade --cask snowfallapps/tap/notily`.
+
+### Linux or manual installation
+
+Get the macOS or Linux ZIP for your architecture from
+[GitHub Releases](https://github.com/snowfallapps/notily-cli/releases/latest).
+See [manual installation](#manual-installation) for checksum verification
+and PATH setup.
+
+## Quickstart
+
+Sign in using your Notily account. Open the printed link on a computer or
+phone and authorize the displayed endpoint. Sign in through the browser
+if prompted; no code needs to be entered manually. Login starts the receiver.
+
+```sh
+notily login
+notily endpoints list
+notily send "Build complete" --to "My iPhone"
+notily messages follow
+```
+
+Replace `My iPhone` with the name or ID of another registered endpoint on
+your account. Sign in on the Web Console or iOS app to add a device first.
+`messages follow` streams new incoming messages as JSON Lines; press Ctrl+C
+when you want to stop watching.
+
+Use topics to send to subscribed endpoints, review delivery receipts, attach
+a file, or configure a local Hook that runs when a trusted message arrives.
+Read the [quickstart](https://docs.notily.app/quickstart) and
+[CLI command reference](https://docs.notily.app/developer/cli) for examples.
+
+Licensed under the [MIT License](LICENSE). See [Security](SECURITY.md) for
+private vulnerability reports.
+
+## Manual installation
+
+Download the ZIP for your operating system and architecture from
+[GitHub Releases](https://github.com/snowfallapps/notily-cli/releases/latest),
+along with `SHA256SUMS`. Linux builds are available for x86-64 (`linux_amd64`)
+and ARM64 (`linux_arm64`); macOS builds are available for Intel (`darwin_amd64`)
+and Apple silicon (`darwin_arm64`).
+
+For example, on Linux x86-64 using release 1.0.3, run the following in the
+folder containing the downloaded files (use the selected archive name for
+other versions and architectures):
+
+```sh
+sha256sum --ignore-missing -c SHA256SUMS
+```
+
+If the checksum passes:
+
+```sh
+unzip notily_1.0.3_linux_amd64.zip
+mkdir -p "$HOME/.local/bin"
+install -m 755 notily "$HOME/.local/bin/notily"
+export PATH="$HOME/.local/bin:$PATH"
+notily --version
+```
+
+Add `$HOME/.local/bin` to your shell's PATH for future sessions if needed.
+On macOS, use `shasum -a 256` on the selected ZIP and compare it with the
+matching entry in `SHA256SUMS` before extracting and installing the binary.
+No Go or Node.js runtime is needed for the prebuilt CLI.
+
+## Building from source
 
 ```sh
 make dev ARGS=login
 make build
 ./notily --version
 ./notily help
-./notily login
-./notily status
-./notily endpoints list
 ```
 
 Use `make dev ARGS=login` to run the current source during development, or
 `make build` to update the `./notily` binary. Running `make dev` without `ARGS`
-shows command help.
+shows command help. Local builds report `notily dev`. The maintainer packaging
+and publishing workflow is documented in [Release workflow](docs/release.md).
+CLI releases are independent of the hosted service's deployments.
 
-Local builds report `notily dev`. Set the version when building release binaries,
-for example `go build -ldflags '-X main.version=1.0.0' -o notily .`.
-
-### Installation and releases
-
-Notily CLI releases are independent of Web and Server deployments. The
-maintainer workflow is documented in [Release workflow](docs/release.md).
-After the first public release, download the macOS or Linux binary for
-your architecture from [GitHub Releases](https://github.com/snowfallapps/notily-cli/releases)
-or use the official Homebrew tap:
-
-```sh
-brew install --cask snowfallapps/tap/notily
-notily --version
-notily login
-```
-
-Upgrade with `brew update && brew upgrade --cask snowfallapps/tap/notily`.
-The tap and download links become available with the first public release.
-No Node.js runtime or npm package is needed.
-
-Licensed under the [MIT License](LICENSE). See [Security](SECURITY.md) for private vulnerability reports.
+## Usage
 
 Run `notily help` for a quick start and command list. Use `notily topics help`
 for a command group, or `notily topics list --help` for one action. You can
@@ -74,9 +128,9 @@ name, for example `Mac · CLI · Studio`.
 
 Use `notily name show` to view the device name, `notily name edit` to change it
 interactively, or `notily name set "Build server"` in a script. The name is
-stored with the Endpoint and its ID stays the same. These self-rename
-commands remain in the demo until renaming moves to the Web Console. Settings
-commands use the same object-and-action pattern, such as `notily hooks edit`.
+stored with the Endpoint and its ID stays the same. You can also rename
+endpoints in the Web Console. Settings commands use the same object-and-action
+pattern, such as `notily hooks edit`.
 
 The CLI stores the session token in its user configuration directory with
 owner-only permissions. Set `NOTILY_CLI_CONFIG` to use a different profile
@@ -102,10 +156,10 @@ each endpoint and marks your CLI as `this device`. Use another endpoint's name
 or ID to send directly, or choose a topic to publish to.
 
 ```sh
-./notily endpoints list
-./notily topics list
-./notily send "Build complete" --to "My iPhone"
-./notily send "Build complete" --topic deployments
+notily endpoints list
+notily topics list
+notily send "Build complete" --to "My iPhone"
+notily send "Build complete" --topic deployments
 ```
 
 `endpoints list`, `topics list`, `messages list`, and `logs show` default to
@@ -115,12 +169,12 @@ Message filters apply before paging. `messages follow` keeps streaming new messa
 Save default recipients to send without repeating the routing options:
 
 ```sh
-./notily defaults set --to "Build server,My iPhone"
-./notily defaults
-./notily send "Build complete"
-./notily send "Build complete" "Version 1.2.0 is ready."
-./notily send "Build complete" --to "My email,Ops webhook"
-./notily send --title "Build complete" --content "Version 1.2.0 is ready." --to "My iPhone" --topic deployments
+notily defaults set --to "Build server,My iPhone"
+notily defaults
+notily send "Build complete"
+notily send "Build complete" "Version 1.2.0 is ready."
+notily send "Build complete" --to "My email,Ops webhook"
+notily send --title "Build complete" --content "Version 1.2.0 is ready." --to "My iPhone" --topic deployments
 ```
 
 The CLI prompts for recipients in an interactive terminal when no default is
@@ -243,13 +297,13 @@ it logs a hook failure for the next event and continues receiving messages. Hand
 failures are logged and never retried automatically. A delivery receipt confirms
 message storage independently of the handler result.
 
-Topic subscriptions belong to the signed-in Endpoint. `topic list` marks its
+Topic subscriptions belong to the signed-in Endpoint. `topics list` marks its
 subscribed topics:
 
 ```sh
-./notily topics subscribe deployments
-./notily topics list
-./notily topics unsubscribe deployments
+notily topics subscribe deployments
+notily topics list
+notily topics unsubscribe deployments
 ```
 
 ### Troubleshooting
