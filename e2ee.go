@@ -314,7 +314,9 @@ func checkHeader(compact string, allowed map[string]string, names ...string) err
 			}
 			if raw, ok := fields["kid"]; ok {
 				var id string
-				if json.Unmarshal(raw, &id) != nil || !endpointUUID.MatchString(id) {
+				// JOSESwift supplies a random uppercase UUID for the optional
+				// ephemeral JWK kid. It is not an endpoint ID or a trust input.
+				if json.Unmarshal(raw, &id) != nil || !endpointUUID.MatchString(strings.ToLower(id)) {
 					return errors.New("invalid ephemeral encryption key ID")
 				}
 				delete(fields, "kid")
