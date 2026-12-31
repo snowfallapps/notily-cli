@@ -258,7 +258,7 @@ Run `notily doctor` to view a copyable local diagnostic summary: CLI version,
 platform, saved profile state, local receiver status, and saved Hook settings
 status, concurrency, and timeout. The command does not contact the server,
 send telemetry, upload data, or modify your configuration. It does not print
-identity, tokens, message history, paths, or Hook commands. A configured profile
+identity, tokens, message history, paths, or Hook commands. The report also includes the last recorded receiver and Hook worker state, read-only encryption key storage status, and capped local diagnostic counts since the last receiver start. Transient connectivity failures reconnect only for future messages; they do not retry failed sends or replay stored Hooks. Current delivery receipts may be unavailable offline; local history remains readable. A configured profile
 does not imply the server has accepted the saved credentials.
 
 If something is wrong, review the output and paste it into a

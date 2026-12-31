@@ -39,6 +39,7 @@ type hookSettings struct {
 }
 
 type messageHook struct {
+	health      *localHealth
 	settings    *hookSettings
 	configPath  string
 	configError string
@@ -250,7 +251,7 @@ func (hook *messageHook) run(ctx context.Context, inbox *os.File, events <-chan 
 				workers.Add(1)
 				go func() {
 					defer workers.Done()
-					completed <- runLiveHook(ctx, inbox, item, settings)
+					completed <- runLiveHookWithHealth(ctx, inbox, item, settings, hook.health)
 				}()
 				continue
 			}
@@ -309,6 +310,9 @@ func (hook *messageHook) prepare(inbox *os.File, item liveHookEvent) (*hookSetti
 }
 
 func runLiveHook(ctx context.Context, inbox *os.File, item liveHookEvent, settings *hookSettings) error {
+	return runLiveHookWithHealth(ctx, inbox, item, settings, nil)
+}
+func runLiveHookWithHealth(ctx context.Context, inbox *os.File, item liveHookEvent, settings *hookSettings, health *localHealth) error {
 	if ctx.Err() != nil {
 		return nil
 	}
@@ -334,6 +338,9 @@ func runLiveHook(ctx context.Context, inbox *os.File, item liveHookEvent, settin
 	result, err := settings.handleMessage(ctx, item.event)
 	if err != nil || result == nil {
 		return err
+	}
+	if result.Type == "hook.failed" {
+		health.update("", "", "hook_handler_failed")
 	}
 	return recordLiveHookResult(inbox, item.generation, *result)
 }
@@ -362,6 +369,7 @@ func (hook *messageHook) reload(inbox *os.File) error {
 		return nil
 	}
 	hook.configError = err.Error()
+	hook.health.update("", "", "hook_config_invalid")
 	return recordHookResult(inbox, hookResult{
 		Type: "hook.failed", Error: "reload hook configuration: " + hook.configError, HandledAt: time.Now().UTC(),
 	})

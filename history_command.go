@@ -184,13 +184,23 @@ func deliveryFeedback(deliveries []localDelivery, at time.Time) string {
 
 func collectHistory(inbox, settingsPath string) ([]historyRow, error) {
 	var rows []historyRow
+	corrupt := false
+	defer func() {
+		if corrupt {
+			fmt.Fprintln(os.Stderr, "Some local history records could not be read.")
+		}
+	}()
 	if file, err := os.Open(inbox); err == nil {
 		defer file.Close()
 		scanner := bufio.NewScanner(file)
 		scanner.Buffer(make([]byte, 0, 8192), 256<<10)
 		for scanner.Scan() {
 			var item receivedEvent
-			if json.Unmarshal(scanner.Bytes(), &item) != nil || item.Type != "message.received" {
+			if json.Unmarshal(scanner.Bytes(), &item) != nil {
+				corrupt = true
+				continue
+			}
+			if item.Type != "message.received" {
 				continue
 			}
 			from, to, title := item.FromName, item.To, item.Title
@@ -242,6 +252,8 @@ func collectHistory(inbox, settingsPath string) ([]historyRow, error) {
 	return rows, nil
 }
 
+var errReceiptStale = errors.New("delivery receipts could not be refreshed")
+
 func refreshSentReceipts(ctx context.Context, client profile, settingsPath string, item *sentMessage) error {
 	waiting := false
 	for _, delivery := range item.To {
@@ -255,7 +267,10 @@ func refreshSentReceipts(ctx context.Context, client profile, settingsPath strin
 	}
 	result, err := fetchMessageResult(ctx, client, item.Workspace.ID, item.ID)
 	if err != nil {
-		return nil
+		if ctx.Err() != nil {
+			return nil
+		}
+		return errReceiptStale
 	}
 	return mergeSentReceipts(settingsPath, client.ID, item, result.To)
 }
@@ -467,10 +482,17 @@ func runMessages(ctx context.Context, client profile, profilePath, settingsPath 
 			return nil
 		}
 		states := messageHistoryStates(ctx, client, displayed)
+		warnedStale := false
 		for index, row := range slices.Backward(displayed) {
 			if row.sent != nil {
 				if err := refreshSentReceipts(ctx, client, settingsPath, row.sent); err != nil {
-					return err
+					if !errors.Is(err, errReceiptStale) {
+						return err
+					}
+					if !warnedStale {
+						fmt.Fprintln(os.Stderr, "Showing cached delivery receipts; current status unavailable.")
+						warnedStale = true
+					}
 				}
 			}
 			if index < len(displayed)-1 {
@@ -758,6 +780,8 @@ func deliveryReason(code string) string {
 		return "the recipient is unavailable; check its status in the Web Console"
 	case "offline":
 		return "the recipient was offline"
+	case "notification_not_configured":
+		return "open Notily on the iPhone or enable notifications in Settings for background delivery"
 	case "busy":
 		return "the recipient was busy"
 	case "delivery_timeout", "timeout":

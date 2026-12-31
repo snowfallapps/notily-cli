@@ -2,6 +2,7 @@ package main
 
 import (
 	"context"
+	"errors"
 	"net/http"
 	"os"
 	"path/filepath"
@@ -9,8 +10,14 @@ import (
 )
 
 func clearDeletedHistory(ctx context.Context, client profile, profilePath string) {
+	clearDeletedHistoryWithHealth(ctx, client, profilePath, nil)
+}
+func clearDeletedHistoryWithHealth(ctx context.Context, client profile, profilePath string, health *localHealth) {
 	entries, err := os.ReadDir(filepath.Dir(profilePath))
 	if err != nil {
+		if !errors.Is(err, os.ErrNotExist) {
+			health.update("", "", "cleanup_failed")
+		}
 		return
 	}
 	var ids []string
@@ -36,6 +43,9 @@ func clearDeletedHistory(ctx context.Context, client profile, profilePath string
 		batch := ids[start:min(start+200, len(ids))]
 		var deleted []string
 		if err := request(ctx, client, http.MethodPost, "/api/account/endpoints/deleted", batch, &deleted); err != nil {
+			if ctx.Err() == nil {
+				health.update("", "", "cleanup_failed")
+			}
 			return
 		}
 		confirmed := make(map[string]bool, len(deleted))
@@ -47,24 +57,31 @@ func clearDeletedHistory(ctx context.Context, client profile, profilePath string
 				return
 			}
 			if confirmed[id] {
-				clearEndpointHistory(profilePath, id)
+				if err := clearEndpointHistory(profilePath, id); err != nil {
+					health.update("", "", "cleanup_failed")
+				}
 			}
 		}
 	}
 }
 
-func clearEndpointHistory(profilePath, id string) {
+func clearEndpointHistory(profilePath, id string) error {
 	inbox := inboxPath(profilePath, id)
 	unlock, err := lockInbox(inbox)
 	if err != nil {
-		return
+		return err
 	}
 	defer unlock()
-	_ = os.RemoveAll(inbox + ".attachments")
-	_ = os.RemoveAll(inbox + ".replay.d")
-	_ = os.Remove(inbox + ".receipt-pending")
-	_ = os.RemoveAll(sentDirectory(defaultsPath(profilePath, id)))
-	_ = os.Remove(filepath.Join(filepath.Dir(profilePath), "hook-"+id+".offset")) // legacy hook checkpoint
-	_ = os.Remove(inbox + ".generation")
-	_ = os.Remove(inbox)
+	var failures []error
+	for _, path := range []string{inbox + ".attachments", inbox + ".replay.d", sentDirectory(defaultsPath(profilePath, id))} {
+		if err := os.RemoveAll(path); err != nil {
+			failures = append(failures, err)
+		}
+	}
+	for _, path := range []string{inbox + ".receipt-pending", filepath.Join(filepath.Dir(profilePath), "hook-"+id+".offset"), inbox + ".generation", inbox} {
+		if err := os.Remove(path); err != nil && !errors.Is(err, os.ErrNotExist) {
+			failures = append(failures, err)
+		}
+	}
+	return errors.Join(failures...)
 }
