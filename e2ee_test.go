@@ -60,6 +60,63 @@ func loadVector(t *testing.T) vectorFixture {
 	}
 	return v
 }
+
+// JOSESwift's ECKeyPair creates an uppercase UUID kid on its ephemeral JWK.
+// It is optional metadata, not the canonical ID of a persistent endpoint.
+func TestE2EEEphemeralJWKUUIDCase(t *testing.T) {
+	v := loadVector(t)
+	expected := map[string]string{"alg": "ECDH-ES+A256KW", "enc": "A256GCM", "kid": v.Claims.RecipientKid, "cty": "JOSE"}
+	for _, tc := range []struct {
+		name  string
+		kid   any
+		field string
+		value any
+		valid bool
+	}{
+		{name: "no kid", valid: true},
+		{name: "lowercase UUID", kid: "12345678-abcd-4abc-8abc-123456789abc", valid: true},
+		{name: "JOSESwift uppercase UUID", kid: "12345678-ABCD-4ABC-8ABC-123456789ABC", valid: true},
+		{name: "mixed case UUID", kid: "12345678-aBcD-4AbC-8aBc-123456789aBc", valid: true},
+		{name: "malformed UUID", kid: "12345678-ABCD-4ABC-8ABC-123456789ABZ"},
+		{name: "non-string kid", kid: 42},
+		{name: "private key forbidden", kid: "12345678-ABCD-4ABC-8ABC-123456789ABC", field: "d", value: "private"},
+		{name: "invalid public point", kid: "12345678-ABCD-4ABC-8ABC-123456789ABC", field: "x", value: "invalid"},
+		{name: "unexpected JWK field", kid: "12345678-ABCD-4ABC-8ABC-123456789ABC", field: "use", value: "enc"},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			var epk map[string]any
+			if err := json.Unmarshal(v.Sender.Encryption.Public, &epk); err != nil {
+				t.Fatal(err)
+			}
+			delete(epk, "kid")
+			if tc.kid != nil {
+				epk["kid"] = tc.kid
+			}
+			if tc.field != "" {
+				epk[tc.field] = tc.value
+			}
+			header := map[string]any{"alg": expected["alg"], "enc": expected["enc"], "kid": expected["kid"], "cty": expected["cty"], "epk": epk}
+			data, err := json.Marshal(header)
+			if err != nil {
+				t.Fatal(err)
+			}
+			err = checkHeader(base64.RawURLEncoding.EncodeToString(data)+".fixture", expected, "epk")
+			if (err == nil) != tc.valid {
+				t.Fatalf("header acceptance = %v, want %v (%v)", err == nil, tc.valid, err)
+			}
+		})
+	}
+	sender := e2eePrivate{Encryption: v.Sender.Encryption.Private, Signing: v.Sender.Signing.Private}
+	identity, err := sender.identity(v.Claims.From)
+	if err != nil {
+		t.Fatal(err)
+	}
+	identity.EndpointID = "12345678-ABCD-4ABC-8ABC-123456789ABC"
+	if identity.validate() == nil {
+		t.Fatal("uppercase persistent endpoint ID must still be rejected")
+	}
+}
+
 func TestE2EEInterop(t *testing.T) {
 	v := loadVector(t)
 	sender := e2eePrivate{Encryption: v.Sender.Encryption.Private, Signing: v.Sender.Signing.Private}
