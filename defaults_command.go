@@ -264,13 +264,43 @@ func resolveDestination(ctx context.Context, client profile, workspaceID, kind s
 	return result, nil
 }
 
-func showDefaults(settings sendDefaults, workspaces []namedRef) {
-	current, _ := pickWorkspace(workspaces)
-	target := settings.Destinations[current.ID]
-	labels := make([]string, 0, len(target.Refs))
-	for _, ref := range target.Refs {
-		labels = append(labels, labelOrUnset(ref))
+// Read configured IDs against the current directory. Never resolve a saved
+// recipient by name: a deleted recipient may have been replaced with another
+// endpoint or topic that happens to reuse its name.
+func currentDefaultLabels(ctx context.Context, client profile, workspaceID string, target destination) ([]string, error) {
+	if len(target.Refs) == 0 {
+		return nil, nil
 	}
+	available := make(map[string]namedRef)
+	if target.Kind == "endpoint" {
+		items, err := listEndpointEntries(ctx, client, workspaceID)
+		if err != nil {
+			return nil, err
+		}
+		for _, item := range items {
+			available[item.ID] = item.namedRef
+		}
+	} else {
+		var topics []namedRef
+		if err := request(ctx, client, http.MethodGet, inWorkspace("/api/topics", workspaceID), nil, &topics); err != nil {
+			return nil, err
+		}
+		for _, topic := range topics {
+			available[topic.ID] = topic
+		}
+	}
+	labels := make([]string, 0, len(target.Refs))
+	for _, saved := range target.Refs {
+		if current, ok := available[saved.ID]; ok {
+			labels = append(labels, labelOrUnset(current))
+		} else {
+			labels = append(labels, labelOrUnset(saved)+" [Unavailable]")
+		}
+	}
+	return labels, nil
+}
+
+func printDefaultLabels(labels []string) {
 	if len(labels) == 0 {
 		fmt.Println("Default recipients: Not set")
 		return
@@ -295,7 +325,15 @@ func runDefaults(ctx context.Context, client profile, path string, args []string
 		if err != nil {
 			return err
 		}
-		showDefaults(settings, workspaces)
+		workspace, err := pickWorkspace(workspaces)
+		if err != nil {
+			return err
+		}
+		labels, err := currentDefaultLabels(ctx, client, workspace.ID, settings.Destinations[workspace.ID])
+		if err != nil {
+			return err
+		}
+		printDefaultLabels(labels)
 		return nil
 	}
 	if args[0] != "set" {
@@ -330,7 +368,11 @@ func runDefaults(ctx context.Context, client profile, path string, args []string
 	if err := saveJSON(path, settings); err != nil {
 		return fmt.Errorf("save sending defaults: %w", err)
 	}
-	showDefaults(settings, workspaces)
+	labels := make([]string, 0, len(selected.Refs))
+	for _, ref := range selected.Refs {
+		labels = append(labels, labelOrUnset(ref))
+	}
+	printDefaultLabels(labels)
 	return nil
 }
 
