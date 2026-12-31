@@ -34,7 +34,12 @@ func runName(ctx context.Context, client profile, args []string) error {
 			return err
 		}
 		fmt.Printf("Current name: %s\nNew name (Enter to keep it): ", name)
-		line, err := bufio.NewReaderSize(os.Stdin, 4096).ReadSlice('\n')
+		line, err := readInput(ctx, func() ([]byte, error) {
+			return bufio.NewReaderSize(os.Stdin, 4096).ReadSlice('\n')
+		})
+		if errors.Is(err, context.Canceled) {
+			return errInputCanceled
+		}
 		if err != nil && !errors.Is(err, io.EOF) {
 			return fmt.Errorf("read name: %w", err)
 		}
