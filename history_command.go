@@ -365,7 +365,7 @@ func printHistoryRow(row historyRow, states map[historyRef]historyState, client 
 		}
 	}
 	routeName := func(name string, ref historyRef) string {
-		name = historyLabel(name, states[ref])
+		name = historyRouteName(name, ref, states)
 		if ref.Kind == "endpoint" && ref.ID != "" && ref.ID == currentEndpointID {
 			name += " (this device)"
 		}
@@ -388,8 +388,8 @@ func printHistoryRow(row historyRow, states map[historyRef]historyState, client 
 			if name == "" {
 				name = topic.ID
 			}
-			name = historyLabel(name, states[historyRef{Kind: "topic", ID: topic.ID}])
-			topics = append(topics, bracketHistoryName("#"+strings.TrimPrefix(name, "#")))
+			name = historyRouteName(name, historyRef{Kind: "topic", ID: topic.ID}, states)
+			topics = append(topics, bracketHistoryName(name))
 		}
 		route += " via " + strings.Join(topics, ", ")
 	}
@@ -419,9 +419,12 @@ func runMessages(ctx context.Context, client profile, profilePath, settingsPath 
 		return commandHelp("messages")
 	}
 	inbox := inboxPath(profilePath, client.ID)
+	var generation string
 	// Recover an interrupted clear before reading local history or retry data.
 	if args[0] == "list" || args[0] == "show" || args[0] == "retry" {
-		if _, err := currentInboxGeneration(inbox); err != nil {
+		var err error
+		generation, err = currentInboxGeneration(inbox)
+		if err != nil {
 			return err
 		}
 	}
@@ -457,11 +460,23 @@ func runMessages(ctx context.Context, client profile, profilePath, settingsPath 
 		}
 		query := strings.ToLower(strings.TrimSpace(*search))
 		fmt.Println("Local message history · This device only")
+		eligible := make([]historyRow, 0, len(rows))
+		for _, row := range rows {
+			if (*direction == "sent" && row.sent == nil) || (*direction == "received" && row.sent != nil) {
+				continue
+			}
+			eligible = append(eligible, row)
+		}
+		// Search must resolve names before filtering or pagination; ordinary
+		// listing fetches only the displayed page to keep latency bounded.
+		var states map[string]map[historyRef]historyState
+		if query != "" {
+			states = messageHistoryStates(ctx, client, inbox, generation, settingsPath, eligible)
+		}
 		matched := 0
 		var displayed []historyRow
-		for _, row := range rows {
-			if (*direction == "sent" && row.sent == nil) || (*direction == "received" && row.sent != nil) ||
-				!strings.Contains(strings.ToLower(strings.Join([]string{row.id, row.title, row.content, row.from, row.to}, " ")), query) {
+		for _, row := range eligible {
+			if !historyMatches(row, states[row.workspaceID], query) {
 				continue
 			}
 			matched++
@@ -477,7 +492,9 @@ func runMessages(ctx context.Context, client profile, profilePath, settingsPath 
 			fmt.Printf("No matching messages on page %d.\n", page.number)
 			return nil
 		}
-		states := messageHistoryStates(ctx, client, displayed)
+		if states == nil {
+			states = messageHistoryStates(ctx, client, inbox, generation, settingsPath, displayed)
+		}
 		warnedStale := false
 		for index, row := range slices.Backward(displayed) {
 			if row.sent != nil {
@@ -558,13 +575,7 @@ func runWorkspaceLogs(ctx context.Context, client profile, args []string) error 
 		return nil
 	}
 	states := logHistoryStates(ctx, client, workspace.ID, result.Items)
-	name := func(kind, id string) string {
-		state := states[historyRef{Kind: kind, ID: id}]
-		if state.Name == "" || strings.Contains(state.Name, "@") || strings.Contains(state.Name, "://") {
-			return historyLabel(id, state)
-		}
-		return historyLabel(state.Name, state)
-	}
+	name := func(kind, id string) string { return logHistoryName(id, states[historyRef{Kind: kind, ID: id}]) }
 	fmt.Println("Shared logs · Last 7 days · No message content")
 	for _, entry := range result.Items {
 		from := strconv.QuoteToGraphic(name("endpoint", entry.SenderID))
