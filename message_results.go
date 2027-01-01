@@ -151,6 +151,11 @@ func runMessageResult(ctx context.Context, client profile, settingsPath, action 
 	if action == "retry" && !endpointUUID.MatchString(to) {
 		return fmt.Errorf("use --to with one failed recipient Endpoint ID; find it with `notily messages show %s`", id)
 	}
+	inbox := inboxPath(settingsPath, client.ID)
+	generation, err := currentInboxGeneration(inbox)
+	if err != nil {
+		return err
+	}
 	var original sentMessage
 	data, err := os.ReadFile(filepath.Join(sentDirectory(settingsPath), id+".json"))
 	if err == nil {
@@ -189,7 +194,12 @@ func runMessageResult(ctx context.Context, client profile, settingsPath, action 
 		for _, target := range result.To {
 			refs = append(refs, historyRef{Kind: "endpoint", ID: target.ID})
 		}
-		states := fetchHistoryStates(ctx, client, workspaceID, refs)
+		var states map[historyRef]historyState
+		if original.ID != "" {
+			states = resolveHistoryStates(ctx, client, inbox, generation, settingsPath, map[string][]historyRef{workspaceID: refs})[workspaceID]
+		} else {
+			states = fetchHistoryStates(ctx, client, workspaceID, refs)
+		}
 		for i, ref := range refs {
 			result.To[i].Name = historyLabel(result.To[i].Name, states[ref])
 		}
