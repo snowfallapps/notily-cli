@@ -211,7 +211,15 @@ func preparedSendForKey(ctx context.Context, client profile, path, inbox, genera
 	if err != nil {
 		return input, err
 	}
-	data, err := os.ReadFile(cache)
+	var data []byte
+	info, err := os.Stat(cache)
+	if err == nil {
+		if time.Since(info.ModTime()) >= 24*time.Hour {
+			err = os.ErrNotExist
+		} else {
+			data, err = os.ReadFile(cache)
+		}
+	}
 	unlock()
 	if err == nil {
 		var saved preparedReplay

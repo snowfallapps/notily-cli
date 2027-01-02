@@ -332,7 +332,11 @@ func runLiveHookWithHealth(ctx context.Context, inbox *os.File, item liveHookEve
 		return nil
 	default:
 	}
-	if item.event.CreatedAt != nil && time.Since(*item.event.CreatedAt) >= 24*time.Hour {
+	expired := item.event.CreatedAt != nil && time.Since(*item.event.CreatedAt) >= 24*time.Hour
+	if item.event.Replay != nil {
+		expired = !time.Now().Before(item.event.Replay.Expires)
+	}
+	if expired {
 		return recordLiveHookResult(inbox, item.generation, hookResult{Type: "hook.failed", ID: item.event.ID, From: item.event.From, Error: "message expired", HandledAt: time.Now().UTC()})
 	}
 	result, err := settings.handleMessage(ctx, item.event)

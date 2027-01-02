@@ -325,29 +325,43 @@ func TestHookQueueDropsOldConnectionAndGeneration(t *testing.T) {
 }
 
 func TestExpiredLiveHookDoesNotExecute(t *testing.T) {
-	dir := t.TempDir()
-	inbox, err := os.OpenFile(filepath.Join(dir, "inbox.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer inbox.Close()
-	marker := filepath.Join(dir, "executed")
-	const sender = "11111111-1111-4111-8111-111111111111"
-	settings := &hookSettings{config: messageHookConfig{Command: []string{"/usr/bin/touch", marker}, TimeoutSeconds: 5}, allowed: map[string]struct{}{sender: {}}}
-	created := time.Now().Add(-25 * time.Hour)
-	item := liveHookEvent{event: receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", ID: "expired", From: sender, CreatedAt: &created}}
-	if err := runLiveHook(t.Context(), inbox, item, settings); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
-		t.Fatal("expired message executed")
-	}
-	data, err := os.ReadFile(inbox.Name())
-	if err != nil {
-		t.Fatal(err)
-	}
-	var result hookResult
-	if err := json.Unmarshal(data, &result); err != nil || result.Type != "hook.failed" || result.Error != "message expired" {
-		t.Fatalf("wrong result: %+v, %v", result, err)
+	for _, tc := range []struct {
+		name     string
+		age, ttl time.Duration
+	}{
+		{"signed_expiry", 2 * time.Minute, time.Minute},
+		{"legacy_expiry", 25 * time.Hour, 0},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			dir := t.TempDir()
+			inbox, err := os.OpenFile(filepath.Join(dir, "inbox.jsonl"), os.O_CREATE|os.O_APPEND|os.O_WRONLY, 0o600)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer inbox.Close()
+			marker := filepath.Join(dir, "executed")
+			const sender = "11111111-1111-4111-8111-111111111111"
+			settings := &hookSettings{config: messageHookConfig{Command: []string{"/usr/bin/touch", marker}, TimeoutSeconds: 5}, allowed: map[string]struct{}{sender: {}}}
+			created := time.Now().Add(-tc.age)
+			var replay *replayMarker
+			if tc.ttl != 0 {
+				replay = &replayMarker{Expires: created.Add(tc.ttl)}
+			}
+			item := liveHookEvent{event: receivedEvent{Encryption: "e2ee", AuthenticatedSource: "device", Type: "message.received", ID: "expired", From: sender, CreatedAt: &created, Replay: replay}}
+			if err := runLiveHook(t.Context(), inbox, item, settings); err != nil {
+				t.Fatal(err)
+			}
+			if _, err := os.Stat(marker); !errors.Is(err, os.ErrNotExist) {
+				t.Fatal("expired message executed")
+			}
+			data, err := os.ReadFile(inbox.Name())
+			if err != nil {
+				t.Fatal(err)
+			}
+			var result hookResult
+			if err := json.Unmarshal(data, &result); err != nil || result.Type != "hook.failed" || result.Error != "message expired" {
+				t.Fatalf("wrong result: %+v, %v", result, err)
+			}
+		})
 	}
 }

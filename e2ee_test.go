@@ -362,6 +362,23 @@ func TestPreparedSendNeverTransmitsPurePlaintext(t *testing.T) {
 	if preparations.Load() != 1 || second.E2EE.Envelopes[target.EndpointID] != first.E2EE.Envelopes[target.EndpointID] {
 		t.Fatal("idempotency re-encrypted original message")
 	}
+	cache := filepath.Join(sentDirectory(path), "prepared", digest64([]byte("same-key"))+".json")
+	before := time.Now().Add(-23*time.Hour - 59*time.Minute)
+	if err := os.Chtimes(cache, before, before); err != nil {
+		t.Fatal(err)
+	}
+	within, err := preparedSendForKey(t.Context(), client, path, inbox, "", "same-key", input, nil)
+	if err != nil || preparations.Load() != 1 || within.E2EE.Envelopes[target.EndpointID] != first.E2EE.Envelopes[target.EndpointID] {
+		t.Fatalf("cache did not replay within 24 hours: %v", err)
+	}
+	after := time.Now().Add(-24*time.Hour - time.Minute)
+	if err := os.Chtimes(cache, after, after); err != nil {
+		t.Fatal(err)
+	}
+	newSend, err := preparedSendForKey(t.Context(), client, path, inbox, "", "same-key", input, nil)
+	if err != nil || preparations.Load() != 2 || newSend.E2EE.Envelopes[target.EndpointID] == first.E2EE.Envelopes[target.EndpointID] {
+		t.Fatalf("cache failed to prepare again after 24 hours: %v", err)
+	}
 	input.Title = "other-message"
 	if _, err := preparedSendForKey(t.Context(), client, path, inbox, "", "same-key", input, nil); err == nil {
 		t.Fatal("accepted changed idempotency request")
