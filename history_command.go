@@ -793,6 +793,8 @@ func deliveryReason(code string) string {
 		return "open Notily on the iPhone or enable notifications in Settings for background delivery"
 	case "busy":
 		return "the recipient was busy"
+	case "message_expired":
+		return "the mobile delivery window has ended"
 	case "delivery_timeout", "timeout":
 		return "delivery timed out"
 	case "delivery_unavailable":
